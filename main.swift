@@ -253,7 +253,7 @@ class Manager: NSObject, NSApplicationDelegate {
       _ = item("Retry shortcuts", #selector(refresh))
     }
     status.button?.title = refs.count == bindings.count ? "" : " !"
-    status.button?.toolTip = "PaneGrid 1.0 · \(refs.count)/21 shortcuts"
+    status.button?.toolTip = "PaneGrid 1.1 · \(refs.count)/21 shortcuts"
     _ = item("Quit PaneGrid", #selector(quit))
     status.menu = menu
     UserDefaults.standard.set(

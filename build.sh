@@ -13,6 +13,6 @@ done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/PaneGrid.icns"
 cp Info.plist "$app/Contents/"
 xcrun swiftc -target arm64-apple-macos14.0 -O main.swift -o "$app/Contents/MacOS/PaneGrid"
-codesign --force --timestamp=none --options runtime --sign "${SIGN_ID:--}" "$app"
+codesign --force "${TIMESTAMP:---timestamp=none}" --options runtime --sign "${SIGN_ID:--}" "$app"
 codesign --verify --strict "$app"
 "$app/Contents/MacOS/PaneGrid" --test

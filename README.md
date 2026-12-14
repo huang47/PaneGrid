@@ -6,7 +6,14 @@ A Swift menu bar app for Apple silicon Macs running macOS 14 or later. Move the 
 
 This project is independent of [wang-zao/PaneGrid](https://github.com/wang-zao/PaneGrid) and Mizage’s Divvy.
 
-## Get started
+## Downloads
+
+Get the [latest release](https://github.com/huang47/PaneGrid/releases/latest).
+
+- **Apple silicon** · Unzip the arm64 archive, move PaneGrid.app into Applications, quit any conflicting window manager and open PaneGrid. Allow Accessibility on each Mac. The release has its own bundle identifier, so earlier local builds may have a separate permission entry.
+- **Omarchy preview** · Extract the Omarchy archive and run `python3 omarchy/install.py` inside your Hyprland session. See the [installation and removal guide](omarchy/README.md). Use **Super + Ctrl + Alt** with the same letters as macOS. Space selects a 6 × 6 grid and Return selects 12 × 12.
+
+## Build on macOS
 
 With Xcode installed, run these commands from the repository root.
 
