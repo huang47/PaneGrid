@@ -1,3 +1,5 @@
+<img src="assets/PaneGrid.png" width="128" alt="PaneGrid logo">
+
 # PaneGrid
 
 A Swift menu bar app for Apple silicon Macs running macOS 14 or later. Move the focused window with 20 keyboard shortcuts or drag across a grid on any display.
@@ -42,3 +44,7 @@ Run `bash build.sh` in this directory with Xcode installed. The output is build/
 ## License
 
 [MIT](LICENSE)
+
+## Artwork
+
+After editing the vector logo, regenerate the build input with `rsvg-convert assets/PaneGrid.svg -o assets/PaneGrid.png` using librsvg.

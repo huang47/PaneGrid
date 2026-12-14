@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="base" x2=".8" y2="1">
+      <stop stop-color="#344684"/><stop offset=".55" stop-color="#182355"/><stop offset="1" stop-color="#0b1133"/>
+    </linearGradient>
+    <linearGradient id="ice" x2=".35" y2="1">
+      <stop stop-color="#ffffff"/><stop offset="1" stop-color="#b2deff"/>
+    </linearGradient>
+    <linearGradient id="sea" x2=".7" y2="1">
+      <stop stop-color="#8affeb"/><stop offset="1" stop-color="#0dcbda"/>
+    </linearGradient>
+    <linearGradient id="sun" x2=".7" y2="1">
+      <stop stop-color="#ffe590"/><stop offset="1" stop-color="#ff845b"/>
+    </linearGradient>
+    <path id="stem" d="M244 330Q244 244 330 244H430V708Q430 780 358 780H316Q244 780 244 708Z"/>
+    <path id="bowl" d="M470 244H612A168 168 0 0 1 612 580H470Z"/>
+    <path id="arrow" d="M559 620H752Q780 620 780 648V757Q780 780 757 780H715Q694 780 694 757V707L582 819Q566 835 550 819L520 789Q504 773 520 757L591 686H559Q536 686 536 663V643Q536 620 559 620Z" transform="translate(20 138) scale(.94 .78)"/>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="188" fill="url(#base)" stroke="#47578a" stroke-width="4"/>
+  <g fill="#050b2a" opacity=".6" transform="translate(0 14)">
+    <use href="#stem"/><use href="#bowl"/><use href="#arrow"/>
+  </g>
+  <use href="#stem" fill="url(#ice)"/>
+  <use href="#bowl" fill="url(#sea)"/>
+  <use href="#arrow" fill="url(#sun)"/>
+</svg>
