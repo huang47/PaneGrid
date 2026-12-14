@@ -5,6 +5,7 @@ app=build/PaneGrid.app
 mkdir -p "$app/Contents/MacOS"
 icons=build/PaneGrid.iconset
 mkdir -p "$app/Contents/Resources" "$icons"
+cp Editor.html "$app/Contents/Resources/"
 for size in 16 32 128 256 512; do
   sips -z "$size" "$size" assets/PaneGrid.png --out "$icons/icon_${size}x${size}.png" >/dev/null
   pixels=$((size * 2))

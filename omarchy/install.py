@@ -6,10 +6,10 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from panegrid import TILES
+import settings
 
 
-def update(config, lua, remove):
+def update(config, lua, remove, rows=None):
     prefix = "--" if lua else "#"
     start, end = [prefix + " PaneGrid " + tag for tag in ("begin", "end")]
     original = config.read_text() if config.exists() else ""
@@ -27,15 +27,9 @@ def update(config, lua, remove):
         if text and not text.endswith("\n"):
             text += "\n"
         lines = [start]
-        for key in [*TILES, "6", "12"]:
-            chord = "space" if key == "6" else "Return" if key == "12" else key
-            command = "python3 $HOME/.local/share/panegrid/panegrid.py " + key
-            if lua:
-                lines.append(
-                    f'o.bind("SUPER + CTRL + ALT + {chord}", "PaneGrid {key}", "{command}")'
-                )
-            else:
-                lines.append(f"bind = SUPER CTRL ALT, {chord}, exec, {command}")
+        for i, row in enumerate(settings.read() if rows is None else rows):
+            if row["enabled"]:
+                lines.append(settings.command(i, row, lua))
         text += "\n".join(lines + [end, ""])
     if text != original:
         if config.exists():
@@ -55,14 +49,30 @@ def main():
         raise SystemExit("No Omarchy Hyprland configuration found")
     config = folder / ("bindings.lua" if lua else "bindings.conf")
     script = Path.home() / ".local/share/panegrid/panegrid.py"
+    launcher = Path.home() / ".local/share/applications/panegrid-settings.desktop"
+    resources = ["panegrid.py", "settings.py", "install.py", "Editor.html"]
     if not args.remove:
         if not shutil.which("slurp"):
             raise SystemExit("Install slurp first with sudo pacman -S --needed slurp")
         script.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(Path(__file__).with_name("panegrid.py"), script)
+        for name in resources:
+            source = Path(__file__).with_name(name)
+            if name == "Editor.html" and not source.exists():
+                source = source.parent.parent / name
+            destination = script.parent / name
+            if source.resolve() != destination.resolve():
+                shutil.copyfile(source, destination)
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.write_text(
+            '[Desktop Entry]\nType=Application\nName=PaneGrid Shortcuts\nIcon=preferences-desktop-keyboard-shortcuts\nExec=python3 "'
+            + str(script.parent / "settings.py")
+            + '"\nCategories=Settings;\n'
+        )
     update(config, lua, args.remove)
     if args.remove:
-        script.unlink(missing_ok=True)
+        launcher.unlink(missing_ok=True)
+        for name in resources:
+            (script.parent / name).unlink(missing_ok=True)
     subprocess.run(["hyprctl", "reload"], check=True)
     errors = subprocess.check_output(["hyprctl", "configerrors"], text=True).strip()
     if errors:

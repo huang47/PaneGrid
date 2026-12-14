@@ -157,7 +157,15 @@ def main(key):
             return
         target, tile = result
     else:
-        tile = TILES[key]
+        if key.startswith("TILE-"):
+            import settings
+
+            row = settings.read()[int(key[5:])]
+            if not row["enabled"]:
+                return
+            tile = tuple(row["tile"][field] for field in settings.FIELDS)
+        else:
+            tile = TILES[key]
         previous = json.loads(state.read_text()) if state.exists() else None
         if previous == [address, key, win["at"] + win["size"]] and win["floating"]:
             target = monitors[(monitors.index(current) + 1) % len(monitors)]

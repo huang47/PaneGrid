@@ -1,8 +1,9 @@
 import Carbon.HIToolbox
 import Cocoa
+import WebKit
 
 // Each rectangle is expressed in twelfths, from the top left.
-struct Tile {
+struct Tile: Codable, Equatable {
   let x, y, width, height: Int
   init(_ x: Int, _ y: Int, _ width: Int, _ height: Int) {
     self.x = x
@@ -19,8 +20,33 @@ struct Tile {
       width: edge(x + width, area.width) - left, height: edge(y + height, area.height) - top)
   }
 }
-typealias Binding = (code: UInt32, key: String, name: String, tile: Tile?)
-let bindings: [Binding] = [
+struct Binding: Codable, Equatable {
+  var name, key: String
+  var mods: UInt32
+  var enabled: Bool
+  var tile: Tile?
+  var code: UInt32 { codes[key]! }
+  var flags: UInt32 {
+    [controlKey, optionKey, shiftKey, cmdKey].enumerated().reduce(UInt32(0)) {
+      $0 | (mods & (1 << $1.offset) != 0 ? UInt32($1.element) : 0)
+    }
+  }
+  var label: String {
+    ["⌃", "⌥", "⇧", "⌘"].enumerated().filter { mods & (1 << $0.offset) != 0 }.map { $0.element }
+      .joined() + key
+  }
+}
+let codes = Dictionary(
+  uniqueKeysWithValues: zip(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".map(String.init) + [
+      "Space", "Return", "Left", "Right", "Up", "Down",
+    ],
+    [
+      0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
+      29, 18, 19, 20, 21, 23, 22, 26, 28, 25, 49, 36, 123, 124, 126, 125,
+    ].map(UInt32.init)))
+typealias Preset = (code: UInt32, key: String, name: String, tile: Tile?)
+let presets: [Preset] = [
   (49, "Space", "Show grid", nil),
   (4, "H", "Left half", Tile(0, 0, 6, 12)), (37, "L", "Right half", Tile(6, 0, 6, 12)),
   (8, "C", "Center half", Tile(3, 0, 6, 12)), (3, "F", "Fill", Tile(0, 0, 12, 12)),
@@ -34,7 +60,39 @@ let bindings: [Binding] = [
   (46, "M", "Bottom right third", Tile(8, 6, 4, 6)), (7, "X", "Bottom left", Tile(0, 6, 6, 6)),
   (6, "Z", "Bottom left third", Tile(0, 6, 4, 6)),
 ]
+let defaults = presets.map {
+  Binding(name: $0.name, key: $0.key, mods: 5, enabled: true, tile: $0.tile)
+}
+func valid(_ rows: [Binding]) -> Bool {
+  guard (1...200).contains(rows.count), rows[0].tile == nil else { return false }
+  var seen = Set<String>()
+  for (i, r) in rows.enumerated() {
+    guard codes[r.key] != nil, r.mods < 16, r.mods & 11 != 0,
+      !r.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, r.name.count <= 50,
+      !r.enabled || seen.insert(r.label).inserted
+    else { return false }
+    if i > 0 {
+      guard let t = r.tile, (0..<12).contains(t.x), (0..<12).contains(t.y),
+        (1...12 - t.x).contains(t.width), (1...12 - t.y).contains(t.height)
+      else { return false }
+    }
+  }
+  return true
+}
+var bindings = defaults
+let editingTest = CommandLine.arguments.contains("--editor-test")
+let preferences =
+  editingTest
+  ? UserDefaults(suiteName: "io.github.huang47.PaneGrid.test.\(getpid())")! : UserDefaults.standard
+let storageKey = "PaneGridShortcuts"
+if CommandLine.arguments.contains("--defaults") {
+  print(String(decoding: try! JSONEncoder().encode(defaults), as: UTF8.self))
+  exit(0)
+}
 if CommandLine.arguments.contains("--test") {
+  precondition(valid(defaults) && !valid(defaults + [defaults[1]]))
+  precondition(defaults.map { $0.code } == presets.map { $0.code })
+  precondition(defaults[0].flags == UInt32(controlKey | shiftKey))
   precondition(Set(bindings.map { $0.code }).count == 21)
   for area in [
     CGRect(x: -1729, y: -55, width: 1729, height: 935),
@@ -154,7 +212,122 @@ class Grid: NSView {
 }
 let app = NSApplication.shared
 let manager = Manager()
-class Manager: NSObject, NSApplicationDelegate {
+class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate,
+  WKScriptMessageHandler
+{
+  var editor: NSWindow?
+  var paused = false
+  @objc func configure() {
+    dismiss()
+    if editor == nil {
+      let config = WKWebViewConfiguration()
+      config.userContentController.add(self, name: "editor")
+      let view = WKWebView(frame: .zero, configuration: config)
+      view.navigationDelegate = self
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 860, height: 604),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered,
+        defer: false)
+      window.contentMinSize = NSSize(width: 800, height: 530)
+      window.title = "PaneGrid · Shortcuts"
+      window.contentView = view
+      window.isReleasedWhenClosed = false
+      window.delegate = self
+      window.center()
+      editor = window
+      let url = Bundle.main.url(forResource: "Editor", withExtension: "html")!
+      view.loadFileURL(url, allowingReadAccessTo: url)
+    }
+    app.activate(ignoringOtherApps: true)
+    editor?.makeKeyAndOrderFront(nil)
+  }
+  func webView(
+    _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+    decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+  ) {
+    let resource = Bundle.main.url(forResource: "Editor", withExtension: "html")
+    decisionHandler(
+      action.request.url?.standardizedFileURL == resource?.standardizedFileURL ? .allow : .cancel)
+  }
+  func windowWillClose(_ notification: Notification) {
+    if paused { refresh() }
+    (editor?.contentView as? WKWebView)?.configuration.userContentController
+      .removeScriptMessageHandler(forName: "editor")
+    editor = nil
+  }
+  func windowDidResignKey(_ notification: Notification) { if paused { refresh() } }
+  struct Request: Decodable {
+    let action: String
+    let rows: [Binding]?
+  }
+  func userContentController(
+    _ controller: WKUserContentController, didReceive message: WKScriptMessage
+  ) {
+    guard message.frameInfo.isMainFrame, let view = message.webView, view === editor?.contentView,
+      let raw = message.body as? String,
+      let request = try? JSONDecoder().decode(Request.self, from: Data(raw.utf8))
+    else { return }
+    switch request.action {
+    case "ready":
+      func json(_ rows: [Binding]) -> String {
+        String(decoding: try! JSONEncoder().encode(rows), as: UTF8.self)
+      }
+      view.evaluateJavaScript("loadEditor(" + json(bindings) + "," + json(defaults) + ",true)")
+      if editingTest {
+        view.evaluateJavaScript(
+          """
+            document.querySelector('#add').click()
+            document.querySelector('#name').value='Reading'
+            document.querySelector('#name').dispatchEvent(new Event('input'))
+            document.querySelector('#save').click()
+          """
+        ) { _, error in
+          if let error {
+            print(error)
+            exit(5)
+          }
+        }
+      }
+    case "pause":
+      paused = true
+      for ref in refs.values { UnregisterEventHotKey(ref) }
+      refs.removeAll()
+    case "resume": refresh()
+    case "save":
+      guard let rows = request.rows, valid(rows) else {
+        view.evaluateJavaScript("saved('Check shortcut names and keys.')")
+        return
+      }
+      let old = bindings
+      let unavailable = Set(
+        old.indices.filter { refs[$0] == nil && old[$0].enabled }.map { old[$0].label })
+      bindings = rows
+      last = nil
+      refresh()
+      if trusted,
+        let i = rows.indices.first(where: {
+          rows[$0].enabled && refs[$0] == nil && !unavailable.contains(rows[$0].label)
+        })
+      {
+        bindings = old
+        refresh()
+        view.evaluateJavaScript("saved('" + rows[i].label + " is in use by another app.')")
+      } else {
+        preferences.set(try! JSONEncoder().encode(rows), forKey: storageKey)
+        view.evaluateJavaScript("saved('')")
+        if editingTest {
+          let data = preferences.data(forKey: storageKey)!
+          let persisted = try! JSONDecoder().decode([Binding].self, from: data)
+          precondition(
+            persisted == bindings && persisted.count == 22 && persisted.last?.name == "Reading")
+          preferences.removePersistentDomain(forName: "io.github.huang47.PaneGrid.test.\(getpid())")
+          print("Editor added and persisted Reading")
+          exit(0)
+        }
+      }
+    default: break
+    }
+  }
   let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   var refs = [Int: EventHotKeyRef]()
   var panels = [NSPanel]()
@@ -163,6 +336,14 @@ class Manager: NSObject, NSApplicationDelegate {
   var trusted = false
   var monitor: Any?
   func applicationDidFinishLaunching(_ notification: Notification) {
+    if editingTest {
+      configure()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
+        print("Editor timed out")
+        exit(4)
+      }
+      return
+    }
     if CommandLine.arguments.contains("--smoke") {
       let test = NSWindow(
         contentRect: NSRect(x: 100, y: 100, width: 450, height: 400),
@@ -192,6 +373,11 @@ class Manager: NSObject, NSApplicationDelegate {
       }
       return
     }
+    if let data = preferences.data(forKey: storageKey),
+      let rows = try? JSONDecoder().decode([Binding].self, from: data), valid(rows)
+    {
+      bindings = rows
+    }
     status.button?.image = NSImage(
       systemSymbolName: "square.grid.3x3", accessibilityDescription: "PaneGrid")
     var spec = EventTypeSpec(
@@ -209,6 +395,7 @@ class Manager: NSObject, NSApplicationDelegate {
         return noErr
       }, 1, &spec, nil, nil)
     refresh()
+    if CommandLine.arguments.contains("--settings") { configure() }
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
       if self.trusted != AXIsProcessTrusted() {
         self.refresh()
@@ -229,40 +416,45 @@ class Manager: NSObject, NSApplicationDelegate {
     }
   }
   @objc func refresh() {
+    paused = false
     dismiss()
     for ref in refs.values { UnregisterEventHotKey(ref) }
     refs.removeAll()
-    trusted = AXIsProcessTrusted()
+    trusted = !editingTest && AXIsProcessTrusted()
     let menu = NSMenu()
     func item(_ title: String, _ action: Selector? = nil) -> NSMenuItem {
       let m = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
       m.target = self
       return m
     }
+    _ = item("Shortcuts…", #selector(configure))
+    menu.addItem(.separator())
     if !trusted {
       _ = item("Allow Accessibility…", #selector(permission))
     } else {
       for (i, b) in bindings.enumerated() {
-        register(b.code, UInt32(controlKey | shiftKey), i)
-        let label = refs[i] == nil ? "Unavailable" : "⌃⇧"
-        let m = item("\(b.name)     \(label) \(b.key)", #selector(pick(_:)))
+        guard b.enabled else { continue }
+        register(b.code, b.flags, i)
+        let label = refs[i] == nil ? "Unavailable · " : ""
+        let m = item("\(b.name)     \(label)\(b.label)", #selector(pick(_:)))
         m.tag = i
         if i == 0 { menu.addItem(.separator()) }
       }
       menu.addItem(.separator())
       _ = item("Retry shortcuts", #selector(refresh))
     }
-    status.button?.title = refs.count == bindings.count ? "" : " !"
-    status.button?.toolTip = "PaneGrid 1.1 · \(refs.count)/21 shortcuts"
+    let total = bindings.filter { $0.enabled }.count
+    status.button?.title = refs.count == total ? "" : " !"
+    status.button?.toolTip = "PaneGrid 1.2 · \(refs.count)/\(total) shortcuts"
     _ = item("Quit PaneGrid", #selector(quit))
     status.menu = menu
-    UserDefaults.standard.set(
+    preferences.set(
       "trusted=\(trusted) registered=\(refs.count)", forKey: "PaneGridStatus")
   }
   @objc func quit() { app.terminate(nil) }
   @objc func pick(_ sender: NSMenuItem) { DispatchQueue.main.async { self.run(sender.tag) } }
   func dismiss() {
-    if let ref = refs.removeValue(forKey: 99) { UnregisterEventHotKey(ref) }
+    if let ref = refs.removeValue(forKey: 9999) { UnregisterEventHotKey(ref) }
     if let m = monitor {
       NSEvent.removeMonitor(m)
       monitor = nil
@@ -273,6 +465,7 @@ class Manager: NSObject, NSApplicationDelegate {
     preview = nil
   }
   func run(_ i: Int) {
+    if paused { return }
     let shown = !panels.isEmpty
     dismiss()
     guard bindings.indices.contains(i), !(shown && i == 0) else { return }
@@ -299,7 +492,7 @@ class Manager: NSObject, NSApplicationDelegate {
     }
   }
   func show(_ window: AXUIElement) {
-    register(53, 0, 99)
+    register(53, 0, 9999)
     monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { _ in
       self.dismiss()
     }
