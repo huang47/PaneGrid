@@ -138,21 +138,29 @@ func bounds(_ w: AXUIElement) -> CGRect? {
   else { return nil }
   return CGRect(origin: p, size: s)
 }
-func place(_ w: AXUIElement, _ frame: CGRect) -> Bool {
-  var p = frame.origin
-  var s = frame.size
-  let pos = AXValueCreate(.cgPoint, &p)!
-  let size = AXValueCreate(.cgSize, &s)!
-  func set(_ key: String, _ value: AXValue) {
-    AXUIElementSetAttributeValue(w, key as CFString, value)
+// Some apps animate AX changes. A position write during a resize can cancel it.
+func updateFrame(_ window: AXUIElement, _ target: CGRect, from frame: CGRect, moveFirst: Bool) {
+  var p = target.origin
+  var size = target.size
+  func move() {
+    AXUIElementSetAttributeValue(
+      window, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &p)!)
   }
-  set(kAXSizeAttribute, size)
-  set(kAXPositionAttribute, pos)
-  set(kAXSizeAttribute, size)
-  set(kAXPositionAttribute, pos)
-  guard let actual = bounds(w) else { return false }
-  return abs(actual.minX - frame.minX) < 3 && abs(actual.minY - frame.minY) < 3
-    && abs(actual.width - frame.width) < 3 && abs(actual.height - frame.height) < 3
+  func resize() {
+    AXUIElementSetAttributeValue(
+      window, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
+  }
+  if frame.size == size {
+    if frame.origin != p { move() }
+    return
+  }
+  if moveFirst && frame.origin != p {
+    move()
+    if bounds(window)?.origin == p { resize() }
+  } else {
+    resize()
+    if let current = bounds(window), current.size == size && current.origin != p { move() }
+  }
 }
 func makePanel(_ rect: CGRect) -> NSPanel {
   let p = NSPanel(
@@ -358,7 +366,33 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
           exit(2)
         }
         let target = Tile(0, 0, 6, 12).frame(flip(NSScreen.screens[0].visibleFrame))
-        let ok = place(w, target)
+        if CommandLine.arguments.contains("--delayed") {
+          // Simulate a client finishing a resize with a stale origin.
+          let start = bounds(w)!
+          let expected = Tile(6, 0, 6, 12).frame(flip(NSScreen.screens[0].visibleFrame))
+          self.placeShortcut(w, 2, expected)
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) {
+            var stale = expected
+            stale.origin = start.origin
+            test.setFrame(flip(stale), display: true)
+          }
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            let actual = bounds(w)
+            print("One press", actual as Any, "expected", expected)
+            guard actual == expected, self.last?.2 == expected else { exit(6) }
+            // An older verification must never move a window back after a new shortcut.
+            self.placeShortcut(w, 1, target)
+            self.placeShortcut(w, 2, expected)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) {
+              guard bounds(w) == expected, self.last?.1 == 2 else { exit(7) }
+              print("Latest shortcut wins")
+              exit(0)
+            }
+          }
+          return
+        }
+        self.placeShortcut(w, nil, target)
+        let ok = bounds(w) == target
         print("AX resize", ok, "actual", bounds(w) as Any, "expected", target)
         self.show(w)
         let grid = self.panels[0].contentView!.subviews.compactMap { $0 as? Grid }.first!
@@ -416,6 +450,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     }
   }
   @objc func refresh() {
+    placementID += 1
     paused = false
     dismiss()
     for ref in refs.values { UnregisterEventHotKey(ref) }
@@ -445,7 +480,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     }
     let total = bindings.filter { $0.enabled }.count
     status.button?.title = refs.count == total ? "" : " !"
-    status.button?.toolTip = "PaneGrid 1.2 · \(refs.count)/\(total) shortcuts"
+    status.button?.toolTip = "PaneGrid 1.2.1 · \(refs.count)/\(total) shortcuts"
     _ = item("Quit PaneGrid", #selector(quit))
     status.menu = menu
     preferences.set(
@@ -464,8 +499,43 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     preview?.orderOut(nil)
     preview = nil
   }
+  // Only the most recent placement may correct a late frame or enable cycling.
+  private var placementID = 0
+  func placeShortcut(_ window: AXUIElement, _ key: Int?, _ target: CGRect) {
+    placementID += 1
+    let id = placementID
+    last = nil
+    let maxAttempts = 6
+    let clickCount = CGEventSource.counterForEventType(
+      .combinedSessionState, eventType: .leftMouseDown)
+    func check(_ step: Int) {
+      guard id == placementID, let frame = bounds(window) else { return }
+      if step > 0 {
+        guard NSEvent.pressedMouseButtons == 0,
+          CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown)
+            == clickCount
+        else { return }
+      }
+      if frame == target {
+        if let key { last = (window, key, target) }
+        if step > 0 { return }
+      } else {
+        last = nil
+        guard step < maxAttempts else { return }
+        // Allow each AX animation to settle. Alternate the order when the
+        // screen edge constrains growth or the app enforces a minimum size.
+        let growing = target.width > frame.width || target.height > frame.height
+        updateFrame(
+          window, target, from: frame, moveFirst: step == 0 ? growing : step.isMultiple(of: 2))
+        if let key, bounds(window) == target { last = (window, key, target) }
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { check(step + 1) }
+    }
+    check(0)
+  }
   func run(_ i: Int) {
     if paused { return }
+    placementID += 1
     let shown = !panels.isEmpty
     dismiss()
     guard bindings.indices.contains(i), !(shown && i == 0) else { return }
@@ -484,8 +554,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
         j = (j + 1) % screens.count
       }
       let target = tile.frame(flip(screens[j].visibleFrame))
-      if !place(w, target), bounds(w) == r && r != target { NSSound.beep() }
-      if let actual = bounds(w) { last = (w, i, actual) }
+      placeShortcut(w, i, target)
     } else {
       last = nil
       show(w)
@@ -525,8 +594,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
         let target = tile.frame(flip(area))
         if done {
           self?.dismiss()
-          let old = bounds(window)
-          if !place(window, target), bounds(window) == old { NSSound.beep() }
+          self?.placeShortcut(window, nil, target)
         } else {
           shade.setFrame(flip(target), display: true)
           shade.orderFrontRegardless()
