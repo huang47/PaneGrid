@@ -1,0 +1,44 @@
+# PaneGrid
+
+A Swift menu bar app for Apple silicon Macs running macOS 14 or later. Move the focused window with 20 keyboard shortcuts or drag across a grid on any display.
+
+This project is independent of [wang-zao/PaneGrid](https://github.com/wang-zao/PaneGrid) and Mizage’s Divvy.
+
+## Get started
+
+With Xcode installed, run these commands from the repository root.
+
+```sh
+bash build.sh
+open build/PaneGrid.app
+```
+
+Enable PaneGrid in System Settings → Privacy & Security → Accessibility. The app uses this permission to read and change the focused window’s position and size. It runs locally and makes no network requests.
+
+If the menu bar icon shows an exclamation mark, check the menu for unavailable shortcuts. Quit any app using the same keys and choose **Retry shortcuts**.
+
+## Shortcuts
+
+Hold **Control + Shift** with each key.
+
+| Keys | Placement |
+| --- | --- |
+| Space | Show a grid on each display. Select 6 × 6 or 12 × 12 and drag across cells. Escape cancels. |
+| H / C / L | Left, center or right half |
+| F | Fill usable desktop |
+| A / S / D | Left, center or right third |
+| Q / W / E / R | Four equal columns, left to right |
+| T / G / B | Top, middle or bottom third |
+| O / N | Upper or lower right quadrant |
+| P / M | Upper or lower half of the right third |
+| X / Z | Lower half of the left half or left third |
+
+Repeat a placement shortcut on the same unmoved window to cycle displays. Some windows enforce minimum sizes or disallow resizing. Use ordinary desktop windows outside native full screen.
+
+## Build and test
+
+Run `bash build.sh` in this directory with Xcode installed. The output is build/PaneGrid.app. Set SIGN_ID to your local signing identity to retain a stable signature across builds. The default is ad hoc signing, which may require a fresh Accessibility grant. Run `build/PaneGrid.app/Contents/MacOS/PaneGrid --smoke` to test both halves with a temporary window. Customize the bindings array in main.swift and rebuild to change layouts.
+
+## License
+
+[MIT](LICENSE)
