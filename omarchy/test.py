@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import panegrid as pg
+import settings
 
 
 class Placement(unittest.TestCase):
@@ -16,11 +17,44 @@ class Placement(unittest.TestCase):
             for lua in (False, True):
                 config = Path(folder) / ("bindings.lua" if lua else "bindings.conf")
                 config.write_text("existing\n")
-                install.update(config, lua, False)
-                install.update(config, lua, False)
+                install.update(config, lua, False, settings.defaults())
+                install.update(config, lua, False, settings.defaults())
                 self.assertEqual(config.read_text().count("panegrid.py"), 22)
                 install.update(config, lua, True)
                 self.assertEqual(config.read_text(), "existing\n")
+
+    def test_settings(self):
+        import tempfile
+
+        rows = settings.defaults()
+        rows[2].update(name="Wide", key="Y", mods=5)
+        rows[3]["enabled"] = False
+        rows[4]["tile"]["width"] = 9
+        rows[4]["tile"]["x"] = 0
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(Path, "home", return_value=Path(folder)),
+            patch.object(settings, "PATH", Path(folder) / "prefs.json"),
+            patch("subprocess.run"),
+            patch("subprocess.check_output", return_value="") as errors,
+        ):
+            config = Path(folder) / ".config/hypr/bindings.conf"
+            config.parent.mkdir(parents=True)
+            config.write_text("# custom\n")
+            settings.save(rows)
+            self.assertEqual(settings.read(), rows)
+            saved = config.read_text()
+            self.assertIn("CTRL SHIFT, Y", saved)
+            self.assertNotIn("tile-3\n", saved)
+            errors.return_value = "config error"
+            with self.assertRaises(ValueError):
+                settings.save(settings.defaults())
+            self.assertEqual(settings.read(), rows)
+            self.assertEqual(config.read_text(), saved)
+        for bad in ("A", "A;exec", "J\n"):
+            rows[2].update(key=bad, mods=11)
+            with self.assertRaises(ValueError):
+                settings.validate(rows)
 
     def test_mac_parity(self):
         source = Path(__file__).resolve().parents[1].joinpath("main.swift").read_text()

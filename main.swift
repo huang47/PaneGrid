@@ -1,8 +1,9 @@
 import Carbon.HIToolbox
 import Cocoa
+import WebKit
 
 // Each rectangle is expressed in twelfths, from the top left.
-struct Tile {
+struct Tile: Codable, Equatable {
   let x, y, width, height: Int
   init(_ x: Int, _ y: Int, _ width: Int, _ height: Int) {
     self.x = x
@@ -19,8 +20,33 @@ struct Tile {
       width: edge(x + width, area.width) - left, height: edge(y + height, area.height) - top)
   }
 }
-typealias Binding = (code: UInt32, key: String, name: String, tile: Tile?)
-let bindings: [Binding] = [
+struct Binding: Codable, Equatable {
+  var name, key: String
+  var mods: UInt32
+  var enabled: Bool
+  var tile: Tile?
+  var code: UInt32 { codes[key]! }
+  var flags: UInt32 {
+    [controlKey, optionKey, shiftKey, cmdKey].enumerated().reduce(UInt32(0)) {
+      $0 | (mods & (1 << $1.offset) != 0 ? UInt32($1.element) : 0)
+    }
+  }
+  var label: String {
+    ["⌃", "⌥", "⇧", "⌘"].enumerated().filter { mods & (1 << $0.offset) != 0 }.map { $0.element }
+      .joined() + key
+  }
+}
+let codes = Dictionary(
+  uniqueKeysWithValues: zip(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".map(String.init) + [
+      "Space", "Return", "Left", "Right", "Up", "Down",
+    ],
+    [
+      0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
+      29, 18, 19, 20, 21, 23, 22, 26, 28, 25, 49, 36, 123, 124, 126, 125,
+    ].map(UInt32.init)))
+typealias Preset = (code: UInt32, key: String, name: String, tile: Tile?)
+let presets: [Preset] = [
   (49, "Space", "Show grid", nil),
   (4, "H", "Left half", Tile(0, 0, 6, 12)), (37, "L", "Right half", Tile(6, 0, 6, 12)),
   (8, "C", "Center half", Tile(3, 0, 6, 12)), (3, "F", "Fill", Tile(0, 0, 12, 12)),
@@ -34,7 +60,41 @@ let bindings: [Binding] = [
   (46, "M", "Bottom right third", Tile(8, 6, 4, 6)), (7, "X", "Bottom left", Tile(0, 6, 6, 6)),
   (6, "Z", "Bottom left third", Tile(0, 6, 4, 6)),
 ]
+let defaults = presets.map {
+  Binding(name: $0.name, key: $0.key, mods: 5, enabled: true, tile: $0.tile)
+}
+func valid(_ rows: [Binding]) -> Bool {
+  guard (1...200).contains(rows.count), rows[0].tile == nil else { return false }
+  var seen = Set<String>()
+  for (i, r) in rows.enumerated() {
+    guard codes[r.key] != nil, r.mods < 16, r.mods & 11 != 0,
+      !r.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, r.name.count <= 50,
+      !r.enabled || seen.insert(r.label).inserted
+    else { return false }
+    if i > 0 {
+      guard let t = r.tile, (0..<12).contains(t.x), (0..<12).contains(t.y),
+        (1...12 - t.x).contains(t.width), (1...12 - t.y).contains(t.height)
+      else { return false }
+    }
+  }
+  return true
+}
+var bindings = defaults
+let editingTest = CommandLine.arguments.contains("--editor-test")
+let smokeTest = CommandLine.arguments.contains("--smoke")
+let preferences =
+  editingTest || smokeTest
+  ? UserDefaults(suiteName: "io.github.huang47.PaneGrid.test.\(getpid())")! : UserDefaults.standard
+let animationKey = "AnimateWindowMoves"
+let storageKey = "PaneGridShortcuts"
+if CommandLine.arguments.contains("--defaults") {
+  print(String(decoding: try! JSONEncoder().encode(defaults), as: UTF8.self))
+  exit(0)
+}
 if CommandLine.arguments.contains("--test") {
+  precondition(valid(defaults) && !valid(defaults + [defaults[1]]))
+  precondition(defaults.map { $0.code } == presets.map { $0.code })
+  precondition(defaults[0].flags == UInt32(controlKey | shiftKey))
   precondition(Set(bindings.map { $0.code }).count == 21)
   for area in [
     CGRect(x: -1729, y: -55, width: 1729, height: 935),
@@ -80,21 +140,47 @@ func bounds(_ w: AXUIElement) -> CGRect? {
   else { return nil }
   return CGRect(origin: p, size: s)
 }
-func place(_ w: AXUIElement, _ frame: CGRect) -> Bool {
-  var p = frame.origin
-  var s = frame.size
-  let pos = AXValueCreate(.cgPoint, &p)!
-  let size = AXValueCreate(.cgSize, &s)!
-  func set(_ key: String, _ value: AXValue) {
-    AXUIElementSetAttributeValue(w, key as CFString, value)
+func suspendAnimation(_ window: AXUIElement) -> AXUIElement? {
+  var pid: pid_t = 0
+  guard AXUIElementGetPid(window, &pid) == .success else { return nil }
+  let owner = AXUIElementCreateApplication(pid)
+  let key = "AXEnhancedUserInterface"
+  guard attr(owner, key) as? Bool == true else { return nil }
+  // AppKit can apply this write while returning .notImplemented. Always restore it.
+  AXUIElementSetAttributeValue(owner, key as CFString, kCFBooleanFalse)
+  return owner
+}
+// Some apps animate AX changes. A position write during a resize can cancel it.
+func updateFrame(_ window: AXUIElement, _ target: CGRect, from frame: CGRect, moveFirst: Bool) {
+  // AppKit may animate AX writes when enhanced accessibility is active.
+  // Restore the app's setting before returning, including between retries.
+  let suspended = preferences.bool(forKey: animationKey) ? nil : suspendAnimation(window)
+  defer {
+    if let suspended {
+      AXUIElementSetAttributeValue(suspended, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    }
   }
-  set(kAXSizeAttribute, size)
-  set(kAXPositionAttribute, pos)
-  set(kAXSizeAttribute, size)
-  set(kAXPositionAttribute, pos)
-  guard let actual = bounds(w) else { return false }
-  return abs(actual.minX - frame.minX) < 3 && abs(actual.minY - frame.minY) < 3
-    && abs(actual.width - frame.width) < 3 && abs(actual.height - frame.height) < 3
+  var p = target.origin
+  var size = target.size
+  func move() {
+    AXUIElementSetAttributeValue(
+      window, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &p)!)
+  }
+  func resize() {
+    AXUIElementSetAttributeValue(
+      window, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
+  }
+  if frame.size == size {
+    if frame.origin != p { move() }
+    return
+  }
+  if moveFirst && frame.origin != p {
+    move()
+    if bounds(window)?.origin == p { resize() }
+  } else {
+    resize()
+    if let current = bounds(window), current.size == size && current.origin != p { move() }
+  }
 }
 func makePanel(_ rect: CGRect) -> NSPanel {
   let p = NSPanel(
@@ -154,7 +240,130 @@ class Grid: NSView {
 }
 let app = NSApplication.shared
 let manager = Manager()
-class Manager: NSObject, NSApplicationDelegate {
+class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate,
+  WKScriptMessageHandler
+{
+  var editor: NSWindow?
+  var paused = false
+  @objc func configure() {
+    dismiss()
+    if editor == nil {
+      let config = WKWebViewConfiguration()
+      config.userContentController.add(self, name: "editor")
+      let view = WKWebView(frame: .zero, configuration: config)
+      view.navigationDelegate = self
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 860, height: 604),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered,
+        defer: false)
+      window.contentMinSize = NSSize(width: 800, height: 530)
+      window.title = "PaneGrid · Settings"
+      window.contentView = view
+      window.isReleasedWhenClosed = false
+      window.delegate = self
+      window.center()
+      editor = window
+      let url = Bundle.main.url(forResource: "Editor", withExtension: "html")!
+      view.loadFileURL(url, allowingReadAccessTo: url)
+    }
+    app.activate(ignoringOtherApps: true)
+    editor?.makeKeyAndOrderFront(nil)
+  }
+  func webView(
+    _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+    decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+  ) {
+    let resource = Bundle.main.url(forResource: "Editor", withExtension: "html")
+    decisionHandler(
+      action.request.url?.standardizedFileURL == resource?.standardizedFileURL ? .allow : .cancel)
+  }
+  func windowWillClose(_ notification: Notification) {
+    if paused { refresh() }
+    (editor?.contentView as? WKWebView)?.configuration.userContentController
+      .removeScriptMessageHandler(forName: "editor")
+    editor = nil
+  }
+  func windowDidResignKey(_ notification: Notification) { if paused { refresh() } }
+  struct Request: Decodable {
+    let action: String
+    let rows: [Binding]?
+    let animate: Bool?
+  }
+  func userContentController(
+    _ controller: WKUserContentController, didReceive message: WKScriptMessage
+  ) {
+    guard message.frameInfo.isMainFrame, let view = message.webView, view === editor?.contentView,
+      let raw = message.body as? String,
+      let request = try? JSONDecoder().decode(Request.self, from: Data(raw.utf8))
+    else { return }
+    switch request.action {
+    case "ready":
+      func json(_ rows: [Binding]) -> String {
+        String(decoding: try! JSONEncoder().encode(rows), as: UTF8.self)
+      }
+      let animate = preferences.bool(forKey: animationKey)
+      view.evaluateJavaScript("loadEditor(\(json(bindings)),\(json(defaults)),true,\(animate))")
+      if editingTest {
+        view.evaluateJavaScript(
+          """
+            const animation = document.querySelector('#animate')
+            if (animation.checked || animation.parentElement.hidden) throw Error('Animation default')
+            animation.click()
+            if (document.querySelector('#save').disabled) throw Error('Animation change')
+            document.querySelector('#add').click()
+            document.querySelector('#name').value='Reading'
+            document.querySelector('#name').dispatchEvent(new Event('input'))
+            document.querySelector('#save').click()
+          """
+        ) { _, error in
+          if let error {
+            print(error)
+            exit(5)
+          }
+        }
+      }
+    case "pause":
+      paused = true
+      for ref in refs.values { UnregisterEventHotKey(ref) }
+      refs.removeAll()
+    case "resume": refresh()
+    case "save":
+      guard let rows = request.rows, valid(rows) else {
+        view.evaluateJavaScript("saved('Check shortcut names and keys.')")
+        return
+      }
+      let old = bindings
+      let unavailable = Set(
+        old.indices.filter { refs[$0] == nil && old[$0].enabled }.map { old[$0].label })
+      bindings = rows
+      last = nil
+      refresh()
+      if trusted,
+        let i = rows.indices.first(where: {
+          rows[$0].enabled && refs[$0] == nil && !unavailable.contains(rows[$0].label)
+        })
+      {
+        bindings = old
+        refresh()
+        view.evaluateJavaScript("saved('" + rows[i].label + " is in use by another app.')")
+      } else {
+        if let enabled = request.animate { setAnimation(enabled) }
+        preferences.set(try! JSONEncoder().encode(rows), forKey: storageKey)
+        view.evaluateJavaScript("saved('')")
+        if editingTest {
+          precondition(preferences.bool(forKey: animationKey))
+          let data = preferences.data(forKey: storageKey)!
+          let persisted = try! JSONDecoder().decode([Binding].self, from: data)
+          precondition(
+            persisted == bindings && persisted.count == 22 && persisted.last?.name == "Reading")
+          preferences.removePersistentDomain(forName: "io.github.huang47.PaneGrid.test.\(getpid())")
+          print("Editor added and persisted Reading")
+          exit(0)
+        }
+      }
+    default: break
+    }
+  }
   let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
   var refs = [Int: EventHotKeyRef]()
   var panels = [NSPanel]()
@@ -163,7 +372,26 @@ class Manager: NSObject, NSApplicationDelegate {
   var trusted = false
   var monitor: Any?
   func applicationDidFinishLaunching(_ notification: Notification) {
-    if CommandLine.arguments.contains("--smoke") {
+    if editingTest {
+      configure()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
+        print("Editor timed out")
+        exit(4)
+      }
+      return
+    }
+    if smokeTest {
+      refresh()
+      let title = "Animate Window Moves"
+      guard let toggle = status.menu?.item(withTitle: title), toggle.state == .off else {
+        print("Missing animation toggle or wrong default")
+        exit(8)
+      }
+      app.sendAction(toggle.action!, to: toggle.target, from: toggle)
+      guard toggle.state == .on else { exit(9) }
+      app.sendAction(toggle.action!, to: toggle.target, from: toggle)
+      refresh()
+      guard status.menu?.item(withTitle: title)?.state == .off else { exit(9) }
       let test = NSWindow(
         contentRect: NSRect(x: 100, y: 100, width: 450, height: 400),
         styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -177,7 +405,37 @@ class Manager: NSObject, NSApplicationDelegate {
           exit(2)
         }
         let target = Tile(0, 0, 6, 12).frame(flip(NSScreen.screens[0].visibleFrame))
-        let ok = place(w, target)
+        if CommandLine.arguments.contains("--delayed") {
+          // Simulate a client finishing a resize with a stale origin.
+          let start = bounds(w)!
+          let expected = Tile(6, 0, 6, 12).frame(flip(NSScreen.screens[0].visibleFrame))
+          self.placeShortcut(w, 2, expected)
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) {
+            var stale = expected
+            stale.origin = start.origin
+            test.setFrame(flip(stale), display: true)
+          }
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            let actual = bounds(w)
+            print("One press", actual as Any, "expected", expected)
+            guard actual == expected, self.last?.2 == expected else { exit(6) }
+            // An older verification must never move a window back after a new shortcut.
+            self.placeShortcut(w, 1, target)
+            self.placeShortcut(w, 2, expected)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) {
+              guard bounds(w) == expected, self.last?.1 == 2 else { exit(7) }
+              print("Latest shortcut wins")
+              exit(0)
+            }
+          }
+          return
+        }
+        let enhanced = "AXEnhancedUserInterface"
+        AXUIElementSetAttributeValue(own, enhanced as CFString, kCFBooleanTrue)
+        guard attr(own, enhanced) as? Bool == true else { exit(10) }
+        self.placeShortcut(w, nil, target)
+        guard attr(own, enhanced) as? Bool == true else { exit(11) }
+        let ok = bounds(w) == target
         print("AX resize", ok, "actual", bounds(w) as Any, "expected", target)
         self.show(w)
         let grid = self.panels[0].contentView!.subviews.compactMap { $0 as? Grid }.first!
@@ -191,6 +449,11 @@ class Manager: NSObject, NSApplicationDelegate {
         exit(ok && gridOK ? 0 : 3)
       }
       return
+    }
+    if let data = preferences.data(forKey: storageKey),
+      let rows = try? JSONDecoder().decode([Binding].self, from: data), valid(rows)
+    {
+      bindings = rows
     }
     status.button?.image = NSImage(
       systemSymbolName: "square.grid.3x3", accessibilityDescription: "PaneGrid")
@@ -209,6 +472,7 @@ class Manager: NSObject, NSApplicationDelegate {
         return noErr
       }, 1, &spec, nil, nil)
     refresh()
+    if CommandLine.arguments.contains("--settings") { configure() }
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
       if self.trusted != AXIsProcessTrusted() {
         self.refresh()
@@ -229,40 +493,59 @@ class Manager: NSObject, NSApplicationDelegate {
     }
   }
   @objc func refresh() {
+    placementID += 1
+    paused = false
     dismiss()
     for ref in refs.values { UnregisterEventHotKey(ref) }
     refs.removeAll()
-    trusted = AXIsProcessTrusted()
+    trusted = !editingTest && !smokeTest && AXIsProcessTrusted()
     let menu = NSMenu()
     func item(_ title: String, _ action: Selector? = nil) -> NSMenuItem {
       let m = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
       m.target = self
       return m
     }
+    _ = item("Settings…", #selector(configure))
+    animationItem = item("Animate Window Moves", #selector(toggleAnimation(_:)))
+    animationItem?.state =
+      preferences.bool(forKey: animationKey) ? .on : .off
+    menu.addItem(.separator())
     if !trusted {
       _ = item("Allow Accessibility…", #selector(permission))
     } else {
       for (i, b) in bindings.enumerated() {
-        register(b.code, UInt32(controlKey | shiftKey), i)
-        let label = refs[i] == nil ? "Unavailable" : "⌃⇧"
-        let m = item("\(b.name)     \(label) \(b.key)", #selector(pick(_:)))
+        guard b.enabled else { continue }
+        register(b.code, b.flags, i)
+        let label = refs[i] == nil ? "Unavailable · " : ""
+        let m = item("\(b.name)     \(label)\(b.label)", #selector(pick(_:)))
         m.tag = i
         if i == 0 { menu.addItem(.separator()) }
       }
       menu.addItem(.separator())
       _ = item("Retry shortcuts", #selector(refresh))
     }
-    status.button?.title = refs.count == bindings.count ? "" : " !"
-    status.button?.toolTip = "PaneGrid 1.1 · \(refs.count)/21 shortcuts"
+    let total = bindings.filter { $0.enabled }.count
+    status.button?.title = refs.count == total ? "" : " !"
+    status.button?.toolTip = "PaneGrid 1.2.3 · \(refs.count)/\(total) shortcuts"
     _ = item("Quit PaneGrid", #selector(quit))
     status.menu = menu
-    UserDefaults.standard.set(
+    preferences.set(
       "trusted=\(trusted) registered=\(refs.count)", forKey: "PaneGridStatus")
+  }
+  private weak var animationItem: NSMenuItem?
+  func setAnimation(_ enabled: Bool) {
+    preferences.set(enabled, forKey: animationKey)
+    animationItem?.state = enabled ? .on : .off
+  }
+  @objc func toggleAnimation(_ sender: NSMenuItem) {
+    let enabled = sender.state != .on
+    setAnimation(enabled)
+    (editor?.contentView as? WKWebView)?.evaluateJavaScript("setAnimation(\(enabled))")
   }
   @objc func quit() { app.terminate(nil) }
   @objc func pick(_ sender: NSMenuItem) { DispatchQueue.main.async { self.run(sender.tag) } }
   func dismiss() {
-    if let ref = refs.removeValue(forKey: 99) { UnregisterEventHotKey(ref) }
+    if let ref = refs.removeValue(forKey: 9999) { UnregisterEventHotKey(ref) }
     if let m = monitor {
       NSEvent.removeMonitor(m)
       monitor = nil
@@ -272,7 +555,43 @@ class Manager: NSObject, NSApplicationDelegate {
     preview?.orderOut(nil)
     preview = nil
   }
+  // Only the most recent placement may correct a late frame or enable cycling.
+  private var placementID = 0
+  func placeShortcut(_ window: AXUIElement, _ key: Int?, _ target: CGRect) {
+    placementID += 1
+    let id = placementID
+    last = nil
+    let maxAttempts = 6
+    let clickCount = CGEventSource.counterForEventType(
+      .combinedSessionState, eventType: .leftMouseDown)
+    func check(_ step: Int) {
+      guard id == placementID, let frame = bounds(window) else { return }
+      if step > 0 {
+        guard NSEvent.pressedMouseButtons == 0,
+          CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown)
+            == clickCount
+        else { return }
+      }
+      if frame == target {
+        if let key { last = (window, key, target) }
+        if step > 0 { return }
+      } else {
+        last = nil
+        guard step < maxAttempts else { return }
+        // Allow each AX animation to settle. Alternate the order when the
+        // screen edge constrains growth or the app enforces a minimum size.
+        let growing = target.width > frame.width || target.height > frame.height
+        updateFrame(
+          window, target, from: frame, moveFirst: step == 0 ? growing : step.isMultiple(of: 2))
+        if let key, bounds(window) == target { last = (window, key, target) }
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { check(step + 1) }
+    }
+    check(0)
+  }
   func run(_ i: Int) {
+    if paused { return }
+    placementID += 1
     let shown = !panels.isEmpty
     dismiss()
     guard bindings.indices.contains(i), !(shown && i == 0) else { return }
@@ -291,15 +610,14 @@ class Manager: NSObject, NSApplicationDelegate {
         j = (j + 1) % screens.count
       }
       let target = tile.frame(flip(screens[j].visibleFrame))
-      if !place(w, target), bounds(w) == r && r != target { NSSound.beep() }
-      if let actual = bounds(w) { last = (w, i, actual) }
+      placeShortcut(w, i, target)
     } else {
       last = nil
       show(w)
     }
   }
   func show(_ window: AXUIElement) {
-    register(53, 0, 99)
+    register(53, 0, 9999)
     monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { _ in
       self.dismiss()
     }
@@ -332,8 +650,7 @@ class Manager: NSObject, NSApplicationDelegate {
         let target = tile.frame(flip(area))
         if done {
           self?.dismiss()
-          let old = bounds(window)
-          if !place(window, target), bounds(window) == old { NSSound.beep() }
+          self?.placeShortcut(window, nil, target)
         } else {
           shade.setFrame(flip(target), display: true)
           shade.orderFrontRegardless()
