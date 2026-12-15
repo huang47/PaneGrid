@@ -91,7 +91,51 @@ if CommandLine.arguments.contains("--defaults") {
   print(String(decoding: try! JSONEncoder().encode(defaults), as: UTF8.self))
   exit(0)
 }
+func placementArea(
+  frame: CGRect, visible: CGRect, autoHide: Bool, orientation: String?, stageManager: Bool
+) -> CGRect {
+  guard visible.minX > frame.minX, autoHide, orientation == "left", !stageManager else {
+    return visible
+  }
+  return CGRect(
+    x: frame.minX, y: visible.minY, width: visible.maxX - frame.minX, height: visible.height)
+}
+
+extension NSScreen {
+  var tilingArea: CGRect {
+    let visible = visibleFrame
+    guard visible.minX > frame.minX else { return visible }
+    let dock = "com.apple.dock" as CFString
+    let manager = "com.apple.WindowManager" as CFString
+    return placementArea(
+      frame: frame, visible: visible,
+      autoHide: CFPreferencesCopyAppValue("autohide" as CFString, dock) as? Bool ?? false,
+      orientation: CFPreferencesCopyAppValue("orientation" as CFString, dock) as? String,
+      stageManager: CFPreferencesCopyAppValue("GloballyEnabled" as CFString, manager) as? Bool ?? false)
+  }
+}
+
 if CommandLine.arguments.contains("--test") {
+  let display = CGRect(x: 0, y: 0, width: 5120, height: 1440)
+  let inset = CGRect(x: 48, y: 0, width: 5072, height: 1410)
+  func area(_ autoHide: Bool, _ edge: String?, stageManager: Bool = false) -> CGRect {
+    placementArea(
+      frame: display, visible: inset, autoHide: autoHide, orientation: edge,
+      stageManager: stageManager)
+  }
+  let restored = area(true, "left")
+  precondition(Tile(0, 0, 3, 12).frame(restored) == CGRect(x: 0, y: 0, width: 1280, height: 1410))
+  precondition(Tile(9, 0, 3, 12).frame(restored).minX == 3840)
+  precondition(area(false, "left") == inset)
+  precondition(area(true, "right") == inset)
+  precondition(area(true, nil) == inset)
+  precondition(area(true, "left", stageManager: true) == inset)
+  let secondary = CGRect(x: -1920, y: 100, width: 1920, height: 1080)
+  let usable = CGRect(x: -1920, y: 140, width: 1900, height: 1010)
+  precondition(
+    placementArea(
+      frame: secondary, visible: CGRect(x: -1872, y: 140, width: 1852, height: 1010),
+      autoHide: true, orientation: "left", stageManager: false) == usable)
   precondition(valid(defaults) && !valid(defaults + [defaults[1]]))
   precondition(defaults.map { $0.code } == presets.map { $0.code })
   precondition(defaults[0].flags == UInt32(controlKey | shiftKey))
@@ -401,11 +445,11 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
           print("No AX test window")
           exit(2)
         }
-        let target = Tile(0, 0, 6, 12).frame(flip(NSScreen.screens[0].visibleFrame))
+        let target = Tile(0, 0, 6, 12).frame(flip(NSScreen.screens[0].tilingArea))
         if CommandLine.arguments.contains("--delayed") {
           // Simulate a client finishing a resize with a stale origin.
           let start = bounds(w)!
-          let expected = Tile(6, 0, 6, 12).frame(flip(NSScreen.screens[0].visibleFrame))
+          let expected = Tile(6, 0, 6, 12).frame(flip(NSScreen.screens[0].tilingArea))
           self.placeShortcut(w, 2, expected)
           DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) {
             var stale = expected
@@ -438,7 +482,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
         let grid = self.panels[0].contentView!.subviews.compactMap { $0 as? Grid }.first!
         grid.anchor = 35
         grid.tip = 3
-        let right = Tile(6, 0, 6, 12).frame(flip(NSScreen.screens[0].visibleFrame))
+        let right = Tile(6, 0, 6, 12).frame(flip(NSScreen.screens[0].tilingArea))
         grid.select!(grid.tile!, false)
         grid.select!(grid.tile!, true)
         print("Grid resize", bounds(w) == right)
@@ -593,7 +637,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
       if let (prev, key, rect) = last, CFEqual(prev, w), key == i, r == rect {
         j = (j + 1) % screens.count
       }
-      let target = tile.frame(flip(screens[j].visibleFrame))
+      let target = tile.frame(flip(screens[j].tilingArea))
       placeShortcut(w, i, target)
     } else {
       last = nil
@@ -611,7 +655,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     shade.backgroundColor = NSColor.systemTeal.withAlphaComponent(0.28)
     preview = shade
     for screen in NSScreen.screens {
-      let area = screen.visibleFrame
+      let area = screen.tilingArea
       let p = makePanel(CGRect(x: area.midX - 194, y: area.midY - 143, width: 388, height: 286))
       p.hasShadow = true
       let v = p.contentView!
