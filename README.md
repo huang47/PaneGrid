@@ -26,13 +26,13 @@ Enable PaneGrid in System Settings → Privacy & Security → Accessibility. The
 
 If the menu bar icon shows an exclamation mark, check the menu for unavailable shortcuts. Quit any app using the same keys and choose **Retry shortcuts**.
 
-To snap windows instantly, uncheck **Animate Window Moves** in the macOS menu bar. PaneGrid remembers this choice for shortcuts and grid selections. Some apps control their own animations.
+Window animations are off by default. To enable them, open **Settings…**, check **Animate Window Moves**, and click **Save changes**. You can also toggle them directly from the menu bar. PaneGrid remembers this choice for shortcuts and grid selections. Some apps control their own animations.
 
 ## Configure shortcuts
 
 ![PaneGrid shortcut editor showing a left-half layout](assets/Shortcuts.png)
 
-On macOS, click the grid icon in the menu bar and choose **Shortcuts…**. On Omarchy, open **PaneGrid Shortcuts** in the launcher.
+On macOS, click the grid icon in the menu bar and choose **Settings…**. On Omarchy, open **PaneGrid Shortcuts** in the launcher.
 
 1. Select an existing layout or choose **Add** and name it.
 2. Click the current shortcut and press a new combination, or choose modifiers and a key manually. Escape cancels recording.
