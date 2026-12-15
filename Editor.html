@@ -313,10 +313,6 @@
         .join(mac ? "" : "+");
     }
     let originalAnimation = false;
-    function setAnimation(enabled) {
-      originalAnimation = $("animate").checked = enabled;
-      validate();
-    }
     $("animate").onchange = validate;
     function loadEditor(data, base, isMac, animate = false) {
       rows = copy(data);

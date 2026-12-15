@@ -26,7 +26,7 @@ Enable PaneGrid in System Settings → Privacy & Security → Accessibility. The
 
 If the menu bar icon shows an exclamation mark, check the menu for unavailable shortcuts. Quit any app using the same keys and choose **Retry shortcuts**.
 
-Window animations are off by default. To enable them, open **Settings…**, check **Animate Window Moves**, and click **Save changes**. You can also toggle them directly from the menu bar. PaneGrid remembers this choice for shortcuts and grid selections. Some apps control their own animations.
+Window animations are off by default. To enable them, open **Settings…**, check **Animate Window Moves**, and click **Save changes**. PaneGrid remembers this choice for shortcuts and grid selections. Some apps control their own animations.
 
 ## Configure shortcuts
 

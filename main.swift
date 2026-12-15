@@ -347,7 +347,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
         refresh()
         view.evaluateJavaScript("saved('" + rows[i].label + " is in use by another app.')")
       } else {
-        if let enabled = request.animate { setAnimation(enabled) }
+        if let enabled = request.animate { preferences.set(enabled, forKey: animationKey) }
         preferences.set(try! JSONEncoder().encode(rows), forKey: storageKey)
         view.evaluateJavaScript("saved('')")
         if editingTest {
@@ -382,16 +382,13 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     }
     if smokeTest {
       refresh()
-      let title = "Animate Window Moves"
-      guard let toggle = status.menu?.item(withTitle: title), toggle.state == .off else {
-        print("Missing animation toggle or wrong default")
+      guard let menu = status.menu, menu.item(withTitle: "Settings…") != nil,
+        menu.item(withTitle: "Animate Window Moves") == nil,
+        !preferences.bool(forKey: animationKey)
+      else {
+        print("Expected animation controls only in Settings and off by default")
         exit(8)
       }
-      app.sendAction(toggle.action!, to: toggle.target, from: toggle)
-      guard toggle.state == .on else { exit(9) }
-      app.sendAction(toggle.action!, to: toggle.target, from: toggle)
-      refresh()
-      guard status.menu?.item(withTitle: title)?.state == .off else { exit(9) }
       let test = NSWindow(
         contentRect: NSRect(x: 100, y: 100, width: 450, height: 400),
         styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -506,9 +503,6 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
       return m
     }
     _ = item("Settings…", #selector(configure))
-    animationItem = item("Animate Window Moves", #selector(toggleAnimation(_:)))
-    animationItem?.state =
-      preferences.bool(forKey: animationKey) ? .on : .off
     menu.addItem(.separator())
     if !trusted {
       _ = item("Allow Accessibility…", #selector(permission))
@@ -526,21 +520,11 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     }
     let total = bindings.filter { $0.enabled }.count
     status.button?.title = refs.count == total ? "" : " !"
-    status.button?.toolTip = "PaneGrid 1.2.3 · \(refs.count)/\(total) shortcuts"
+    status.button?.toolTip = "PaneGrid 1.2.4 · \(refs.count)/\(total) shortcuts"
     _ = item("Quit PaneGrid", #selector(quit))
     status.menu = menu
     preferences.set(
       "trusted=\(trusted) registered=\(refs.count)", forKey: "PaneGridStatus")
-  }
-  private weak var animationItem: NSMenuItem?
-  func setAnimation(_ enabled: Bool) {
-    preferences.set(enabled, forKey: animationKey)
-    animationItem?.state = enabled ? .on : .off
-  }
-  @objc func toggleAnimation(_ sender: NSMenuItem) {
-    let enabled = sender.state != .on
-    setAnimation(enabled)
-    (editor?.contentView as? WKWebView)?.evaluateJavaScript("setAnimation(\(enabled))")
   }
   @objc func quit() { app.terminate(nil) }
   @objc func pick(_ sender: NSMenuItem) { DispatchQueue.main.async { self.run(sender.tag) } }
