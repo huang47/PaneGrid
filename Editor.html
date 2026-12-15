@@ -240,6 +240,9 @@
       aria-label="Filter shortcuts"
     />
     <div id="list"></div>
+    <label class="row" hidden style="padding: 12px 6px 0">
+      <input type="checkbox" id="animate" /> Animate Window Moves
+    </label>
   </aside>
   <main>
     <div class="row">
@@ -309,11 +312,19 @@
         .concat(r.key || "?")
         .join(mac ? "" : "+");
     }
-    function loadEditor(data, base, isMac) {
+    let originalAnimation = false;
+    function setAnimation(enabled) {
+      originalAnimation = $("animate").checked = enabled;
+      validate();
+    }
+    $("animate").onchange = validate;
+    function loadEditor(data, base, isMac, animate = false) {
       rows = copy(data);
       original = copy(data);
       defaults = base;
       mac = isMac;
+      $("animate").parentElement.hidden = !mac;
+      originalAnimation = $("animate").checked = animate;
       choose(rows.findIndex((r) => r.tile));
     }
     function validate() {
@@ -330,7 +341,9 @@
         seen.set(k, r.name);
       }
       $("add").disabled = rows.length >= 200;
-      const dirty = JSON.stringify(original) !== JSON.stringify(rows);
+      const dirty =
+        $("animate").checked !== originalAnimation ||
+        JSON.stringify(original) !== JSON.stringify(rows);
       $("error").textContent = error;
       $("note").textContent = dirty && !error ? "Unsaved changes" : "";
       $("save").disabled = !!error || !dirty || recording;
@@ -559,16 +572,18 @@
       }
     };
     $("reset").onclick = () => {
+      $("animate").checked = false;
       rows = copy(defaults);
       choose(rows.findIndex((r) => r.tile));
     };
     $("revert").onclick = () => {
+      $("animate").checked = originalAnimation;
       rows = copy(original);
       choose(rows.findIndex((r) => r.tile));
     };
     $("save").onclick = () => {
       document.body.inert = true;
-      send("save", { rows });
+      send("save", mac ? { rows, animate: $("animate").checked } : { rows });
     };
     function saved(error) {
       document.body.inert = false;
@@ -578,6 +593,7 @@
         return;
       }
       original = copy(rows);
+      originalAnimation = $("animate").checked;
       validate();
       $("note").textContent = "Saved";
     }
