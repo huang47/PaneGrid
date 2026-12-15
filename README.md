@@ -26,6 +26,8 @@ Enable PaneGrid in System Settings → Privacy & Security → Accessibility. The
 
 If the menu bar icon shows an exclamation mark, check the menu for unavailable shortcuts. Quit any app using the same keys and choose **Retry shortcuts**.
 
+To snap windows instantly, uncheck **Animate Window Moves** in the macOS menu bar. PaneGrid remembers this choice for shortcuts and grid selections. Some apps control their own animations.
+
 ## Configure shortcuts
 
 ![PaneGrid shortcut editor showing a left-half layout](assets/Shortcuts.png)

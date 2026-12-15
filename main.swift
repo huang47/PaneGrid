@@ -81,9 +81,12 @@ func valid(_ rows: [Binding]) -> Bool {
 }
 var bindings = defaults
 let editingTest = CommandLine.arguments.contains("--editor-test")
+let smokeTest = CommandLine.arguments.contains("--smoke")
 let preferences =
-  editingTest
+  editingTest || smokeTest
   ? UserDefaults(suiteName: "io.github.huang47.PaneGrid.test.\(getpid())")! : UserDefaults.standard
+let animationKey = "AnimateWindowMoves"
+preferences.register(defaults: [animationKey: true])
 let storageKey = "PaneGridShortcuts"
 if CommandLine.arguments.contains("--defaults") {
   print(String(decoding: try! JSONEncoder().encode(defaults), as: UTF8.self))
@@ -138,8 +141,26 @@ func bounds(_ w: AXUIElement) -> CGRect? {
   else { return nil }
   return CGRect(origin: p, size: s)
 }
+func suspendAnimation(_ window: AXUIElement) -> AXUIElement? {
+  var pid: pid_t = 0
+  guard AXUIElementGetPid(window, &pid) == .success else { return nil }
+  let owner = AXUIElementCreateApplication(pid)
+  let key = "AXEnhancedUserInterface"
+  guard attr(owner, key) as? Bool == true else { return nil }
+  // AppKit can apply this write while returning .notImplemented. Always restore it.
+  AXUIElementSetAttributeValue(owner, key as CFString, kCFBooleanFalse)
+  return owner
+}
 // Some apps animate AX changes. A position write during a resize can cancel it.
 func updateFrame(_ window: AXUIElement, _ target: CGRect, from frame: CGRect, moveFirst: Bool) {
+  // AppKit may animate AX writes when enhanced accessibility is active.
+  // Restore the app's setting before returning, including between retries.
+  let suspended = preferences.bool(forKey: animationKey) ? nil : suspendAnimation(window)
+  defer {
+    if let suspended {
+      AXUIElementSetAttributeValue(suspended, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    }
+  }
   var p = target.origin
   var size = target.size
   func move() {
@@ -352,7 +373,16 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
       }
       return
     }
-    if CommandLine.arguments.contains("--smoke") {
+    if smokeTest {
+      refresh()
+      let title = "Animate Window Moves"
+      guard let toggle = status.menu?.item(withTitle: title), toggle.state == .on else {
+        print("Missing animation toggle or wrong default")
+        exit(8)
+      }
+      app.sendAction(toggle.action!, to: toggle.target, from: toggle)
+      refresh()
+      guard status.menu?.item(withTitle: title)?.state == .off else { exit(9) }
       let test = NSWindow(
         contentRect: NSRect(x: 100, y: 100, width: 450, height: 400),
         styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -391,7 +421,11 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
           }
           return
         }
+        let enhanced = "AXEnhancedUserInterface"
+        AXUIElementSetAttributeValue(own, enhanced as CFString, kCFBooleanTrue)
+        guard attr(own, enhanced) as? Bool == true else { exit(10) }
         self.placeShortcut(w, nil, target)
+        guard attr(own, enhanced) as? Bool == true else { exit(11) }
         let ok = bounds(w) == target
         print("AX resize", ok, "actual", bounds(w) as Any, "expected", target)
         self.show(w)
@@ -455,7 +489,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     dismiss()
     for ref in refs.values { UnregisterEventHotKey(ref) }
     refs.removeAll()
-    trusted = !editingTest && AXIsProcessTrusted()
+    trusted = !editingTest && !smokeTest && AXIsProcessTrusted()
     let menu = NSMenu()
     func item(_ title: String, _ action: Selector? = nil) -> NSMenuItem {
       let m = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
@@ -463,6 +497,8 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
       return m
     }
     _ = item("Shortcuts…", #selector(configure))
+    item("Animate Window Moves", #selector(toggleAnimation(_:))).state =
+      preferences.bool(forKey: animationKey) ? .on : .off
     menu.addItem(.separator())
     if !trusted {
       _ = item("Allow Accessibility…", #selector(permission))
@@ -480,11 +516,16 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     }
     let total = bindings.filter { $0.enabled }.count
     status.button?.title = refs.count == total ? "" : " !"
-    status.button?.toolTip = "PaneGrid 1.2.1 · \(refs.count)/\(total) shortcuts"
+    status.button?.toolTip = "PaneGrid 1.2.2 · \(refs.count)/\(total) shortcuts"
     _ = item("Quit PaneGrid", #selector(quit))
     status.menu = menu
     preferences.set(
       "trusted=\(trusted) registered=\(refs.count)", forKey: "PaneGridStatus")
+  }
+  @objc func toggleAnimation(_ sender: NSMenuItem) {
+    let enabled = sender.state != .on
+    preferences.set(enabled, forKey: animationKey)
+    sender.state = enabled ? .on : .off
   }
   @objc func quit() { app.terminate(nil) }
   @objc func pick(_ sender: NSMenuItem) { DispatchQueue.main.async { self.run(sender.tag) } }
