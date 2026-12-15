@@ -1,0 +1,604 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+  />
+  <title>PaneGrid Shortcuts</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: #fff;
+      --side: #f4f6fa;
+      --line: #dce2eb;
+      --text: #17233d;
+      --dim: #596780;
+      --accent: #136a85;
+      --fill: #d8eff4;
+      --cell: #dae3ed;
+      --warn: #ae372b;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #1c2029;
+        --side: #161a22;
+        --line: #363f50;
+        --text: #f2f6ff;
+        --dim: #abb7cc;
+        --accent: #64d6df;
+        --fill: #233e49;
+        --cell: #394455;
+        --warn: #ffa795;
+      }
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--text);
+      font:
+        13px -apple-system,
+        BlinkMacSystemFont,
+        system-ui,
+        sans-serif;
+      display: grid;
+      grid-template-columns: 34% 1fr;
+      grid-template-rows: minmax(0, 1fr) 58px;
+      height: 100vh;
+      user-select: none;
+    }
+    aside,
+    main {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      min-width: 0;
+    }
+    aside {
+      background: var(--side);
+      border-right: 1px solid var(--line);
+      padding: 18px 10px 12px;
+    }
+    header,
+    footer,
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    header {
+      padding: 0 6px 14px;
+    }
+    h1 {
+      font-size: 19px;
+      margin: 0;
+      letter-spacing: -0.5px;
+    }
+    button,
+    input,
+    select {
+      background: var(--paper);
+      color: inherit;
+      font: inherit;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 7px 11px;
+    }
+    button,
+    select {
+      cursor: pointer;
+    }
+    button:hover {
+      background: var(--fill);
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    button:focus-visible,
+    input:focus,
+    select:focus {
+      outline: 2px solid var(--accent);
+    }
+    #list {
+      overflow: auto;
+      margin-top: 9px;
+      flex: 1;
+    }
+    #list button {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      text-align: left;
+      gap: 9px;
+      border: none;
+      background: none;
+      padding: 10px 7px;
+    }
+    #list button:hover,
+    #list button.current,
+    button.active {
+      background: var(--fill);
+      color: var(--accent);
+    }
+    #list span {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    kbd {
+      font: 500 12px system-ui;
+      margin-left: auto;
+      white-space: nowrap;
+      color: var(--dim);
+    }
+    .mini {
+      position: relative;
+      flex: none;
+      width: 29px;
+      height: 19px;
+      box-shadow: inset 0 0 0 1px var(--dim);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    .mini i {
+      position: absolute;
+      background: var(--accent);
+      border-radius: 2px;
+    }
+    main {
+      padding: 24px 30px 16px;
+      gap: 14px;
+      overflow: auto;
+    }
+    label,
+    strong {
+      font-weight: 550;
+    }
+    small {
+      color: var(--dim);
+      font-size: 12px;
+    }
+    #name {
+      width: 100%;
+      font-size: 17px;
+      font-weight: 600;
+      min-width: 0;
+    }
+    #record {
+      font-weight: 600;
+      min-width: 108px;
+    }
+    #grid {
+      display: grid;
+      gap: 3px;
+      flex: 1;
+      min-height: 150px;
+      background: var(--side);
+      padding: 6px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    #grid i {
+      background: var(--cell);
+      border-radius: 4px;
+    }
+    #grid i.on {
+      background: var(--accent);
+    }
+    #grid i:hover {
+      box-shadow: inset 0 0 0 2px #ffab61;
+    }
+    .push {
+      margin-left: auto;
+    }
+    #remove,
+    #error {
+      color: var(--warn);
+    }
+    footer {
+      grid-column: 1/-1;
+      border-top: 1px solid var(--line);
+      padding: 0 18px;
+    }
+    #save {
+      background: #146986;
+      color: white;
+      border-color: transparent;
+      font-weight: 600;
+    }
+    #save:hover {
+      background: #105976;
+    }
+    #mods {
+      gap: 5px;
+    }
+    #mods button {
+      padding: 5px 10px;
+    }
+    #mods select {
+      margin-left: 4px;
+    }
+    [hidden] {
+      display: none !important;
+    }
+  </style>
+  <aside>
+    <header>
+      <h1>Shortcuts</h1>
+      <button class="push" id="add">＋ Add</button>
+    </header>
+    <input
+      type="search"
+      id="search"
+      placeholder="Filter shortcuts"
+      aria-label="Filter shortcuts"
+    />
+    <div id="list"></div>
+    <label class="row" hidden style="padding: 12px 6px 0">
+      <input type="checkbox" id="animate" /> Animate Window Moves
+    </label>
+  </aside>
+  <main>
+    <div class="row">
+      <input id="name" maxlength="50" aria-label="Layout name" /><label
+        class="row"
+        ><input type="checkbox" id="enabled" />Enabled</label
+      >
+    </div>
+    <div class="row">
+      <strong>Keyboard shortcut</strong
+      ><button class="push" id="record" title="Record a shortcut"></button>
+    </div>
+    <div id="mods" class="row"></div>
+    <small id="hint"
+      >Click the shortcut to record, or select the keys above.</small
+    >
+    <div class="row">
+      <strong id="region">Window region</strong
+      ><button class="push" id="coarse">6 × 6</button
+      ><button id="fine">12 × 12</button>
+    </div>
+    <div
+      id="grid"
+      role="group"
+      aria-label="Drag to select a window region"
+    ></div>
+    <div class="row">
+      <small id="size"></small><button id="remove" class="push">Delete</button>
+    </div>
+  </main>
+  <footer>
+    <button id="reset">Restore defaults</button
+    ><span id="error" role="alert"></span><small id="note"></small
+    ><button class="push" id="revert">Revert</button
+    ><button id="save">Save changes</button>
+  </footer>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      copy = (x) => JSON.parse(JSON.stringify(x));
+    let rows,
+      original,
+      defaults,
+      mac,
+      index,
+      n,
+      recording = false,
+      anchor = null;
+    const current = () => rows[index];
+    const send = (action, extra = {}) =>
+      window.webkit.messageHandlers.editor.postMessage(
+        JSON.stringify({ action, ...extra }),
+      );
+    const keys = [
+      ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+      "Space",
+      "Return",
+      "Left",
+      "Right",
+      "Up",
+      "Down",
+    ];
+    const labels = () =>
+      mac ? ["⌃", "⌥", "⇧", "⌘"] : ["Ctrl", "Alt", "Shift", "Super"];
+    function chord(r) {
+      return labels()
+        .filter((_, i) => r.mods & (1 << i))
+        .concat(r.key || "?")
+        .join(mac ? "" : "+");
+    }
+    let originalAnimation = false;
+    function setAnimation(enabled) {
+      originalAnimation = $("animate").checked = enabled;
+      validate();
+    }
+    $("animate").onchange = validate;
+    function loadEditor(data, base, isMac, animate = false) {
+      rows = copy(data);
+      original = copy(data);
+      defaults = base;
+      mac = isMac;
+      $("animate").parentElement.hidden = !mac;
+      originalAnimation = $("animate").checked = animate;
+      choose(rows.findIndex((r) => r.tile));
+    }
+    function validate() {
+      let error = "",
+        seen = new Map();
+      for (const r of rows) {
+        if (!r.name.trim()) error = "Enter a name for every layout.";
+        if (!(r.mods & 11) || !r.key)
+          error = "Choose a key and a modifier other than Shift.";
+        if (!r.enabled) continue;
+        const k = chord(r);
+        if (seen.has(k))
+          error = k + " already assigned to " + seen.get(k).slice(0, 20) + ".";
+        seen.set(k, r.name);
+      }
+      $("add").disabled = rows.length >= 200;
+      const dirty =
+        $("animate").checked !== originalAnimation ||
+        JSON.stringify(original) !== JSON.stringify(rows);
+      $("error").textContent = error;
+      $("note").textContent = dirty && !error ? "Unsaved changes" : "";
+      $("save").disabled = !!error || !dirty || recording;
+      $("revert").disabled = !dirty;
+    }
+    function list() {
+      const root = $("list");
+      root.replaceChildren();
+      rows.forEach((r, i) => {
+        if (
+          !r.name.toLowerCase().includes($("search").value.toLowerCase()) &&
+          i !== index
+        )
+          return;
+        const b = document.createElement("button"),
+          icon = document.createElement("div");
+        icon.className = "mini";
+        if (r.tile) {
+          const t = r.tile,
+            mark = document.createElement("i");
+          mark.style.cssText =
+            "left:" +
+            (t.x / 12) * 100 +
+            "%;top:" +
+            (t.y / 12) * 100 +
+            "%;width:" +
+            (t.width / 12) * 100 +
+            "%;height:" +
+            (t.height / 12) * 100 +
+            "%";
+          icon.append(mark);
+        } else icon.textContent = " ⊞";
+        const title = document.createElement("span"),
+          key = document.createElement("kbd");
+        title.textContent = r.name;
+        key.textContent = r.enabled ? chord(r) : "Off";
+        b.append(icon, title, key);
+        b.title = r.name + " · " + chord(r);
+        b.classList.toggle("current", index === i);
+        b.onclick = () => choose(i);
+        root.append(b);
+      });
+      validate();
+    }
+    function shortcuts() {
+      const r = current();
+      $("record").textContent = recording ? "Press keys…" : chord(r);
+      $("hint").textContent = recording
+        ? "Press a combination. Escape cancels."
+        : "Click the shortcut to record, or select the keys above.";
+      $("mods").replaceChildren();
+      labels().forEach((label, i) => {
+        const b = document.createElement("button");
+        b.textContent = mac
+          ? label + " " + ["Control", "Option", "Shift", "Command"][i]
+          : label;
+        b.classList.toggle("active", !!(r.mods & (1 << i)));
+        b.setAttribute("aria-pressed", !!(r.mods & (1 << i)));
+        b.onclick = () => {
+          r.mods ^= 1 << i;
+          stop();
+        };
+        $("mods").append(b);
+      });
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", "Key");
+      for (const k of keys) select.add(new Option(k, k, false, k === r.key));
+      select.onchange = () => {
+        r.key = select.value;
+        stop();
+      };
+      $("mods").append(select);
+      list();
+    }
+    function stop() {
+      if (recording) send("resume");
+      recording = false;
+      shortcuts();
+    }
+    function choose(i) {
+      index = Math.max(0, i);
+      anchor = null;
+      const r = current(),
+        t = r.tile;
+      $("name").value = r.name;
+      $("name").disabled = !t;
+      $("enabled").checked = r.enabled;
+      $("remove").hidden = !t;
+      n = t && Object.values(t).every((x) => x % 2 === 0) ? 6 : 12;
+      $("region").textContent = t ? "Window region" : "Open the selection grid";
+      $("coarse").hidden = $("fine").hidden = !t;
+      stop();
+      draw();
+      document.querySelector(".current")?.scrollIntoView({ block: "nearest" });
+    }
+    function draw() {
+      const t = current().tile,
+        grid = $("grid");
+      grid.style.gridTemplateColumns = "repeat(" + n + ",1fr)";
+      grid.style.gridTemplateRows = "repeat(" + n + ",1fr)";
+      $("coarse").classList.toggle("active", n === 6);
+      $("fine").classList.toggle("active", n === 12);
+      grid.style.pointerEvents = t ? "auto" : "none";
+      if (grid.childElementCount !== n * n)
+        grid.replaceChildren(
+          ...Array.from({ length: n * n }, () => document.createElement("i")),
+        );
+      Array.from(grid.children).forEach((cell, i) => {
+        const x = (((i % n) + 0.5) * 12) / n,
+          y = ((Math.floor(i / n) + 0.5) * 12) / n;
+        cell.classList.toggle(
+          "on",
+          t && x >= t.x && x < t.x + t.width && y >= t.y && y < t.y + t.height,
+        );
+      });
+      $("size").textContent = t
+        ? "Drag to select  ·  " +
+          Math.round((t.width / 12) * 100) +
+          "% wide × " +
+          Math.round((t.height / 12) * 100) +
+          "% high"
+        : "Choose a region each time you use this shortcut.";
+    }
+    function cell(e) {
+      const r = $("grid").getBoundingClientRect();
+      const at = (v, w) =>
+        Math.max(0, Math.min(n - 1, Math.floor(((v - 7) * n) / (w - 14))));
+      return [at(e.clientX - r.left, r.width), at(e.clientY - r.top, r.height)];
+    }
+    function drag(e) {
+      if (!anchor) return;
+      const [a, b] = anchor,
+        [x, y] = cell(e),
+        m = 12 / n;
+      current().tile = {
+        x: Math.min(x, a) * m,
+        y: Math.min(y, b) * m,
+        width: (Math.abs(x - a) + 1) * m,
+        height: (Math.abs(y - b) + 1) * m,
+      };
+      draw();
+      list();
+    }
+    $("grid").onpointerdown = (e) => {
+      if (e.button !== 0) return;
+      anchor = cell(e);
+      $("grid").setPointerCapture(e.pointerId);
+      drag(e);
+    };
+    $("grid").onpointermove = drag;
+    $("grid").onpointerup = (e) => {
+      drag(e);
+      anchor = null;
+    };
+    $("grid").onlostpointercapture = () => (anchor = null);
+    $("fine").onclick = () => {
+      n = 12;
+      draw();
+    };
+    $("coarse").onclick = () => {
+      const t = current().tile;
+      for (const [pos, len] of [
+        ["x", "width"],
+        ["y", "height"],
+      ]) {
+        const end = Math.ceil((t[pos] + t[len]) / 2) * 2;
+        t[pos] -= t[pos] % 2;
+        t[len] = end - t[pos];
+      }
+      n = 6;
+      draw();
+      list();
+    };
+    $("record").onclick = () => {
+      if (recording) return stop();
+      recording = true;
+      send("pause");
+      shortcuts();
+    };
+    window.onblur = () => {
+      if (recording) stop();
+    };
+    window.onkeydown = (e) => {
+      if (!recording) return;
+      e.preventDefault();
+      if (e.key === "Escape") return stop();
+      const key = e.code
+        .replace(/^Key|^Digit|^Arrow/, "")
+        .replace(/^Enter$/, "Return");
+      if (!keys.includes(key) || !(e.ctrlKey || e.altKey || e.metaKey)) return;
+      Object.assign(current(), {
+        key,
+        mods: +e.ctrlKey + 2 * e.altKey + 4 * e.shiftKey + 8 * e.metaKey,
+      });
+      stop();
+    };
+    $("name").oninput = (e) => {
+      current().name = e.target.value;
+      list();
+    };
+    $("enabled").onchange = (e) => {
+      current().enabled = e.target.checked;
+      list();
+    };
+    $("search").oninput = list;
+    $("add").onclick = () => {
+      $("search").value = "";
+      const mods = mac ? 5 : 11;
+      const key =
+        keys.find((k) => !rows.some((r) => r.mods === mods && r.key === k)) ||
+        "A";
+      rows.push({
+        name: "New layout",
+        key,
+        mods,
+        enabled: true,
+        tile: { x: 0, y: 0, width: 6, height: 12 },
+      });
+      choose(rows.length - 1);
+      $("name").select();
+    };
+    $("remove").onclick = () => {
+      if (current().tile) {
+        rows.splice(index, 1);
+        choose(index - 1);
+      }
+    };
+    $("reset").onclick = () => {
+      $("animate").checked = false;
+      rows = copy(defaults);
+      choose(rows.findIndex((r) => r.tile));
+    };
+    $("revert").onclick = () => {
+      $("animate").checked = originalAnimation;
+      rows = copy(original);
+      choose(rows.findIndex((r) => r.tile));
+    };
+    $("save").onclick = () => {
+      document.body.inert = true;
+      send("save", mac ? { rows, animate: $("animate").checked } : { rows });
+    };
+    function saved(error) {
+      document.body.inert = false;
+      if (error) {
+        $("error").textContent = error;
+        $("note").textContent = "";
+        return;
+      }
+      original = copy(rows);
+      originalAnimation = $("animate").checked;
+      validate();
+      $("note").textContent = "Saved";
+    }
+    window.addEventListener("dragover", (event) => event.preventDefault());
+    window.addEventListener("drop", (event) => event.preventDefault());
+    send("ready");
+  </script>
+</html>
