@@ -426,11 +426,15 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     }
     if smokeTest {
       refresh()
-      guard let menu = status.menu, menu.item(withTitle: "Settings…") != nil,
+      guard let menu = status.menu,
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+        menu.items.first?.title == "PaneGrid \(version)",
+        status.button?.toolTip?.hasPrefix("PaneGrid \(version) · ") == true,
+        menu.item(withTitle: "Settings…") != nil,
         menu.item(withTitle: "Animate Window Moves") == nil,
         !preferences.bool(forKey: animationKey)
       else {
-        print("Expected animation controls only in Settings and off by default")
+        print("Unexpected menu version, tooltip or animation settings")
         exit(8)
       }
       let test = NSWindow(
@@ -546,6 +550,9 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
       m.target = self
       return m
     }
+    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    let name = version.map { "PaneGrid \($0)" } ?? "PaneGrid"
+    menu.addItem(.sectionHeader(title: name))
     _ = item("Settings…", #selector(configure))
     menu.addItem(.separator())
     if !trusted {
@@ -564,7 +571,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     }
     let total = bindings.filter { $0.enabled }.count
     status.button?.title = refs.count == total ? "" : " !"
-    status.button?.toolTip = "PaneGrid 1.2.4 · \(refs.count)/\(total) shortcuts"
+    status.button?.toolTip = "\(name) · \(refs.count)/\(total) shortcuts"
     _ = item("Quit PaneGrid", #selector(quit))
     status.menu = menu
     preferences.set(
