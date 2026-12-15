@@ -81,9 +81,11 @@ func valid(_ rows: [Binding]) -> Bool {
 }
 var bindings = defaults
 let editingTest = CommandLine.arguments.contains("--editor-test")
+let smokeTest = CommandLine.arguments.contains("--smoke")
 let preferences =
-  editingTest
+  editingTest || smokeTest
   ? UserDefaults(suiteName: "io.github.huang47.PaneGrid.test.\(getpid())")! : UserDefaults.standard
+let animationKey = "AnimateWindowMoves"
 let storageKey = "PaneGridShortcuts"
 if CommandLine.arguments.contains("--defaults") {
   print(String(decoding: try! JSONEncoder().encode(defaults), as: UTF8.self))
@@ -138,21 +140,47 @@ func bounds(_ w: AXUIElement) -> CGRect? {
   else { return nil }
   return CGRect(origin: p, size: s)
 }
-func place(_ w: AXUIElement, _ frame: CGRect) -> Bool {
-  var p = frame.origin
-  var s = frame.size
-  let pos = AXValueCreate(.cgPoint, &p)!
-  let size = AXValueCreate(.cgSize, &s)!
-  func set(_ key: String, _ value: AXValue) {
-    AXUIElementSetAttributeValue(w, key as CFString, value)
+func suspendAnimation(_ window: AXUIElement) -> AXUIElement? {
+  var pid: pid_t = 0
+  guard AXUIElementGetPid(window, &pid) == .success else { return nil }
+  let owner = AXUIElementCreateApplication(pid)
+  let key = "AXEnhancedUserInterface"
+  guard attr(owner, key) as? Bool == true else { return nil }
+  // AppKit can apply this write while returning .notImplemented. Always restore it.
+  AXUIElementSetAttributeValue(owner, key as CFString, kCFBooleanFalse)
+  return owner
+}
+// Some apps animate AX changes. A position write during a resize can cancel it.
+func updateFrame(_ window: AXUIElement, _ target: CGRect, from frame: CGRect, moveFirst: Bool) {
+  // AppKit may animate AX writes when enhanced accessibility is active.
+  // Restore the app's setting before returning, including between retries.
+  let suspended = preferences.bool(forKey: animationKey) ? nil : suspendAnimation(window)
+  defer {
+    if let suspended {
+      AXUIElementSetAttributeValue(suspended, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+    }
   }
-  set(kAXSizeAttribute, size)
-  set(kAXPositionAttribute, pos)
-  set(kAXSizeAttribute, size)
-  set(kAXPositionAttribute, pos)
-  guard let actual = bounds(w) else { return false }
-  return abs(actual.minX - frame.minX) < 3 && abs(actual.minY - frame.minY) < 3
-    && abs(actual.width - frame.width) < 3 && abs(actual.height - frame.height) < 3
+  var p = target.origin
+  var size = target.size
+  func move() {
+    AXUIElementSetAttributeValue(
+      window, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &p)!)
+  }
+  func resize() {
+    AXUIElementSetAttributeValue(
+      window, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
+  }
+  if frame.size == size {
+    if frame.origin != p { move() }
+    return
+  }
+  if moveFirst && frame.origin != p {
+    move()
+    if bounds(window)?.origin == p { resize() }
+  } else {
+    resize()
+    if let current = bounds(window), current.size == size && current.origin != p { move() }
+  }
 }
 func makePanel(_ rect: CGRect) -> NSPanel {
   let p = NSPanel(
@@ -229,7 +257,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered,
         defer: false)
       window.contentMinSize = NSSize(width: 800, height: 530)
-      window.title = "PaneGrid · Shortcuts"
+      window.title = "PaneGrid · Settings"
       window.contentView = view
       window.isReleasedWhenClosed = false
       window.delegate = self
@@ -259,6 +287,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
   struct Request: Decodable {
     let action: String
     let rows: [Binding]?
+    let animate: Bool?
   }
   func userContentController(
     _ controller: WKUserContentController, didReceive message: WKScriptMessage
@@ -272,10 +301,15 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
       func json(_ rows: [Binding]) -> String {
         String(decoding: try! JSONEncoder().encode(rows), as: UTF8.self)
       }
-      view.evaluateJavaScript("loadEditor(" + json(bindings) + "," + json(defaults) + ",true)")
+      let animate = preferences.bool(forKey: animationKey)
+      view.evaluateJavaScript("loadEditor(\(json(bindings)),\(json(defaults)),true,\(animate))")
       if editingTest {
         view.evaluateJavaScript(
           """
+            const animation = document.querySelector('#animate')
+            if (animation.checked || animation.parentElement.hidden) throw Error('Animation default')
+            animation.click()
+            if (document.querySelector('#save').disabled) throw Error('Animation change')
             document.querySelector('#add').click()
             document.querySelector('#name').value='Reading'
             document.querySelector('#name').dispatchEvent(new Event('input'))
@@ -313,9 +347,11 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
         refresh()
         view.evaluateJavaScript("saved('" + rows[i].label + " is in use by another app.')")
       } else {
+        if let enabled = request.animate { setAnimation(enabled) }
         preferences.set(try! JSONEncoder().encode(rows), forKey: storageKey)
         view.evaluateJavaScript("saved('')")
         if editingTest {
+          precondition(preferences.bool(forKey: animationKey))
           let data = preferences.data(forKey: storageKey)!
           let persisted = try! JSONDecoder().decode([Binding].self, from: data)
           precondition(
@@ -344,7 +380,18 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
       }
       return
     }
-    if CommandLine.arguments.contains("--smoke") {
+    if smokeTest {
+      refresh()
+      let title = "Animate Window Moves"
+      guard let toggle = status.menu?.item(withTitle: title), toggle.state == .off else {
+        print("Missing animation toggle or wrong default")
+        exit(8)
+      }
+      app.sendAction(toggle.action!, to: toggle.target, from: toggle)
+      guard toggle.state == .on else { exit(9) }
+      app.sendAction(toggle.action!, to: toggle.target, from: toggle)
+      refresh()
+      guard status.menu?.item(withTitle: title)?.state == .off else { exit(9) }
       let test = NSWindow(
         contentRect: NSRect(x: 100, y: 100, width: 450, height: 400),
         styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -358,7 +405,37 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
           exit(2)
         }
         let target = Tile(0, 0, 6, 12).frame(flip(NSScreen.screens[0].visibleFrame))
-        let ok = place(w, target)
+        if CommandLine.arguments.contains("--delayed") {
+          // Simulate a client finishing a resize with a stale origin.
+          let start = bounds(w)!
+          let expected = Tile(6, 0, 6, 12).frame(flip(NSScreen.screens[0].visibleFrame))
+          self.placeShortcut(w, 2, expected)
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) {
+            var stale = expected
+            stale.origin = start.origin
+            test.setFrame(flip(stale), display: true)
+          }
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            let actual = bounds(w)
+            print("One press", actual as Any, "expected", expected)
+            guard actual == expected, self.last?.2 == expected else { exit(6) }
+            // An older verification must never move a window back after a new shortcut.
+            self.placeShortcut(w, 1, target)
+            self.placeShortcut(w, 2, expected)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) {
+              guard bounds(w) == expected, self.last?.1 == 2 else { exit(7) }
+              print("Latest shortcut wins")
+              exit(0)
+            }
+          }
+          return
+        }
+        let enhanced = "AXEnhancedUserInterface"
+        AXUIElementSetAttributeValue(own, enhanced as CFString, kCFBooleanTrue)
+        guard attr(own, enhanced) as? Bool == true else { exit(10) }
+        self.placeShortcut(w, nil, target)
+        guard attr(own, enhanced) as? Bool == true else { exit(11) }
+        let ok = bounds(w) == target
         print("AX resize", ok, "actual", bounds(w) as Any, "expected", target)
         self.show(w)
         let grid = self.panels[0].contentView!.subviews.compactMap { $0 as? Grid }.first!
@@ -416,18 +493,22 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     }
   }
   @objc func refresh() {
+    placementID += 1
     paused = false
     dismiss()
     for ref in refs.values { UnregisterEventHotKey(ref) }
     refs.removeAll()
-    trusted = !editingTest && AXIsProcessTrusted()
+    trusted = !editingTest && !smokeTest && AXIsProcessTrusted()
     let menu = NSMenu()
     func item(_ title: String, _ action: Selector? = nil) -> NSMenuItem {
       let m = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
       m.target = self
       return m
     }
-    _ = item("Shortcuts…", #selector(configure))
+    _ = item("Settings…", #selector(configure))
+    animationItem = item("Animate Window Moves", #selector(toggleAnimation(_:)))
+    animationItem?.state =
+      preferences.bool(forKey: animationKey) ? .on : .off
     menu.addItem(.separator())
     if !trusted {
       _ = item("Allow Accessibility…", #selector(permission))
@@ -445,11 +526,21 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     }
     let total = bindings.filter { $0.enabled }.count
     status.button?.title = refs.count == total ? "" : " !"
-    status.button?.toolTip = "PaneGrid 1.2 · \(refs.count)/\(total) shortcuts"
+    status.button?.toolTip = "PaneGrid 1.2.3 · \(refs.count)/\(total) shortcuts"
     _ = item("Quit PaneGrid", #selector(quit))
     status.menu = menu
     preferences.set(
       "trusted=\(trusted) registered=\(refs.count)", forKey: "PaneGridStatus")
+  }
+  private weak var animationItem: NSMenuItem?
+  func setAnimation(_ enabled: Bool) {
+    preferences.set(enabled, forKey: animationKey)
+    animationItem?.state = enabled ? .on : .off
+  }
+  @objc func toggleAnimation(_ sender: NSMenuItem) {
+    let enabled = sender.state != .on
+    setAnimation(enabled)
+    (editor?.contentView as? WKWebView)?.evaluateJavaScript("setAnimation(\(enabled))")
   }
   @objc func quit() { app.terminate(nil) }
   @objc func pick(_ sender: NSMenuItem) { DispatchQueue.main.async { self.run(sender.tag) } }
@@ -464,8 +555,43 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     preview?.orderOut(nil)
     preview = nil
   }
+  // Only the most recent placement may correct a late frame or enable cycling.
+  private var placementID = 0
+  func placeShortcut(_ window: AXUIElement, _ key: Int?, _ target: CGRect) {
+    placementID += 1
+    let id = placementID
+    last = nil
+    let maxAttempts = 6
+    let clickCount = CGEventSource.counterForEventType(
+      .combinedSessionState, eventType: .leftMouseDown)
+    func check(_ step: Int) {
+      guard id == placementID, let frame = bounds(window) else { return }
+      if step > 0 {
+        guard NSEvent.pressedMouseButtons == 0,
+          CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown)
+            == clickCount
+        else { return }
+      }
+      if frame == target {
+        if let key { last = (window, key, target) }
+        if step > 0 { return }
+      } else {
+        last = nil
+        guard step < maxAttempts else { return }
+        // Allow each AX animation to settle. Alternate the order when the
+        // screen edge constrains growth or the app enforces a minimum size.
+        let growing = target.width > frame.width || target.height > frame.height
+        updateFrame(
+          window, target, from: frame, moveFirst: step == 0 ? growing : step.isMultiple(of: 2))
+        if let key, bounds(window) == target { last = (window, key, target) }
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { check(step + 1) }
+    }
+    check(0)
+  }
   func run(_ i: Int) {
     if paused { return }
+    placementID += 1
     let shown = !panels.isEmpty
     dismiss()
     guard bindings.indices.contains(i), !(shown && i == 0) else { return }
@@ -484,8 +610,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
         j = (j + 1) % screens.count
       }
       let target = tile.frame(flip(screens[j].visibleFrame))
-      if !place(w, target), bounds(w) == r && r != target { NSSound.beep() }
-      if let actual = bounds(w) { last = (w, i, actual) }
+      placeShortcut(w, i, target)
     } else {
       last = nil
       show(w)
@@ -525,8 +650,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
         let target = tile.frame(flip(area))
         if done {
           self?.dismiss()
-          let old = bounds(window)
-          if !place(window, target), bounds(window) == old { NSSound.beep() }
+          self?.placeShortcut(window, nil, target)
         } else {
           shade.setFrame(flip(target), display: true)
           shade.orderFrontRegardless()
