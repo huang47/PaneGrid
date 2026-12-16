@@ -38,7 +38,16 @@ On macOS, click the grid icon in the menu bar and choose **Settings…**. On Oma
 2. Click the current shortcut and press a new combination, or choose modifiers and a key manually. Escape cancels recording.
 3. Drag across the 6 × 6 or 12 × 12 grid. Select **Save changes** to apply all edits.
 
-Disable a binding to keep it without reserving its keys. **Revert** discards unsaved edits. **Restore defaults** prepares the original shortcuts for review before saving. Preferences are local to each machine.
+Disable a binding to keep it without reserving its keys. **Revert** discards unsaved edits. **Restore defaults** prepares the original shortcuts for review before saving.
+
+On macOS, PaneGrid reads and writes `~/.config/panegrid/settings.json`.
+On first launch without a file it copies your existing preferences or uses
+the defaults. You can symlink the file to a dotfiles checkout. Saving updates
+the target atomically and preserves the link. External changes load within
+about a second while Settings is closed. If the file changes during editing,
+close and reopen Settings before saving. Invalid updates leave the last
+working shortcuts active. Run `PaneGrid.app/Contents/MacOS/PaneGrid --check-settings`
+to validate the file without starting the menu bar app.
 
 ## Shortcuts
 

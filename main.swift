@@ -85,8 +85,100 @@ let smokeTest = CommandLine.arguments.contains("--smoke")
 let preferences =
   editingTest || smokeTest
   ? UserDefaults(suiteName: "io.github.huang47.PaneGrid.test.\(getpid())")! : UserDefaults.standard
-let animationKey = "AnimateWindowMoves"
-let storageKey = "PaneGridShortcuts"
+struct Settings: Codable, Equatable {
+  var rows: [Binding]
+  var animate: Bool
+  enum CodingKeys: String, CodingKey {
+    case rows = "PaneGridShortcuts"
+    case animate = "AnimateWindowMoves"
+  }
+}
+
+struct SettingsFile {
+  let url: URL
+  private(set) var snapshot: Data?
+  enum Failure: Error { case invalid, changed }
+
+  func read() throws -> Data? {
+    do { return try Data(contentsOf: url) }
+    catch CocoaError.fileReadNoSuchFile {
+      // Never replace a dangling symlink with a new regular file.
+      if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
+        throw Failure.changed
+      }
+      return nil
+    }
+  }
+
+  mutating func changes() throws -> Settings? {
+    guard let data = try read(), data != snapshot else { return nil }
+    let settings = try JSONDecoder().decode(Settings.self, from: data)
+    guard valid(settings.rows) else { throw Failure.invalid }
+    snapshot = data
+    return settings
+  }
+
+  mutating func save(_ settings: Settings) throws {
+    guard valid(settings.rows) else { throw Failure.invalid }
+    guard try read() == snapshot else { throw Failure.changed }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    let data = try encoder.encode(settings) + Data([10])
+    let target = url.resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(
+      at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try data.write(to: target, options: .atomic)
+    snapshot = data
+  }
+}
+
+let configRoot = editingTest || smokeTest
+  ? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/panegrid")
+var configFile = SettingsFile(url: configRoot.appendingPathComponent("settings.json"))
+var animateMoves = false
+
+func testSettings() throws {
+  let fm = FileManager.default
+  let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? fm.removeItem(at: root) }
+  let target = root.appendingPathComponent("repo/settings.json")
+  let link = root.appendingPathComponent("settings.json")
+  var repo = SettingsFile(url: target)
+  let original = Settings(rows: defaults, animate: false)
+  try repo.save(original)
+  try fm.createSymbolicLink(at: link, withDestinationURL: target)
+  var file = SettingsFile(url: link)
+  let loaded = try file.changes()
+  precondition(loaded == original)
+  let edited = Settings(rows: Array(defaults.prefix(2)), animate: true)
+  try file.save(edited)
+  precondition(link.resolvingSymlinksInPath() == target.resolvingSymlinksInPath())
+  let saved = try repo.changes()
+  precondition(saved == edited)
+  try repo.save(original)
+  do { try file.save(edited); fatalError("Stale save") } catch SettingsFile.Failure.changed {}
+  let pulled = try file.changes()
+  precondition(pulled == original)
+  let bad = try JSONEncoder().encode(Settings(rows: [], animate: true))
+  try bad.write(to: target, options: .atomic)
+  do { _ = try file.changes(); fatalError("Invalid rows") } catch SettingsFile.Failure.invalid {}
+  precondition(file.snapshot == repo.snapshot)
+  try fm.removeItem(at: target)
+  var dangling = SettingsFile(url: link)
+  do { try dangling.save(original); fatalError("Replaced link") } catch SettingsFile.Failure.changed {}
+  print("Settings symlink, reload, conflict and validation passed")
+}
+if CommandLine.arguments.contains("--check-settings") {
+  do {
+    guard let settings = try configFile.changes() else { throw SettingsFile.Failure.invalid }
+    print(configFile.url.resolvingSymlinksInPath().path, settings.rows.count, "shortcuts, animation:", settings.animate)
+    exit(0)
+  } catch {
+    print("Cannot read settings:", error)
+    exit(1)
+  }
+}
 if CommandLine.arguments.contains("--defaults") {
   print(String(decoding: try! JSONEncoder().encode(defaults), as: UTF8.self))
   exit(0)
@@ -116,6 +208,7 @@ extension NSScreen {
 }
 
 if CommandLine.arguments.contains("--test") {
+  try testSettings()
   let display = CGRect(x: 0, y: 0, width: 5120, height: 1440)
   let inset = CGRect(x: 48, y: 0, width: 5072, height: 1410)
   func area(_ autoHide: Bool, _ edge: String?, stageManager: Bool = false) -> CGRect {
@@ -198,7 +291,7 @@ func suspendAnimation(_ window: AXUIElement) -> AXUIElement? {
 func updateFrame(_ window: AXUIElement, _ target: CGRect, from frame: CGRect, moveFirst: Bool) {
   // AppKit may animate AX writes when enhanced accessibility is active.
   // Restore the app's setting before returning, including between retries.
-  let suspended = preferences.bool(forKey: animationKey) ? nil : suspendAnimation(window)
+  let suspended = animateMoves ? nil : suspendAnimation(window)
   defer {
     if let suspended {
       AXUIElementSetAttributeValue(suspended, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
@@ -289,7 +382,15 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
 {
   var editor: NSWindow?
   var paused = false
+  func reloadSettings() {
+    guard editor == nil, let settings = try? configFile.changes() else { return }
+    bindings = settings.rows
+    animateMoves = settings.animate
+    last = nil
+    refresh()
+  }
   @objc func configure() {
+    reloadSettings()
     dismiss()
     if editor == nil {
       let config = WKWebViewConfiguration()
@@ -326,6 +427,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     (editor?.contentView as? WKWebView)?.configuration.userContentController
       .removeScriptMessageHandler(forName: "editor")
     editor = nil
+    reloadSettings()
   }
   func windowDidResignKey(_ notification: Notification) { if paused { refresh() } }
   struct Request: Decodable {
@@ -345,7 +447,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
       func json(_ rows: [Binding]) -> String {
         String(decoding: try! JSONEncoder().encode(rows), as: UTF8.self)
       }
-      let animate = preferences.bool(forKey: animationKey)
+      let animate = animateMoves
       view.evaluateJavaScript("loadEditor(\(json(bindings)),\(json(defaults)),true,\(animate))")
       if editingTest {
         view.evaluateJavaScript(
@@ -391,13 +493,27 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
         refresh()
         view.evaluateJavaScript("saved('" + rows[i].label + " is in use by another app.')")
       } else {
-        if let enabled = request.animate { preferences.set(enabled, forKey: animationKey) }
-        preferences.set(try! JSONEncoder().encode(rows), forKey: storageKey)
+        let settings = Settings(rows: rows, animate: request.animate ?? animateMoves)
+        do {
+          try configFile.save(settings)
+        } catch {
+          bindings = old
+          refresh()
+          if case SettingsFile.Failure.changed = error {
+            view.evaluateJavaScript("saved('Settings changed on disk. Close and reopen Settings.')")
+          } else {
+            view.evaluateJavaScript("saved('Could not write settings.json. Check file permissions.')")
+          }
+          return
+        }
+        animateMoves = settings.animate
         view.evaluateJavaScript("saved('')")
         if editingTest {
-          precondition(preferences.bool(forKey: animationKey))
-          let data = preferences.data(forKey: storageKey)!
-          let persisted = try! JSONDecoder().decode([Binding].self, from: data)
+          var reader = SettingsFile(url: configFile.url)
+          let result = try! reader.changes()!
+          precondition(result.animate)
+          let persisted = result.rows
+          try? FileManager.default.removeItem(at: configRoot)
           precondition(
             persisted == bindings && persisted.count == 22 && persisted.last?.name == "Reading")
           preferences.removePersistentDomain(forName: "io.github.huang47.PaneGrid.test.\(getpid())")
@@ -432,7 +548,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
         status.button?.toolTip?.hasPrefix("PaneGrid \(version) · ") == true,
         menu.item(withTitle: "Settings…") != nil,
         menu.item(withTitle: "Animate Window Moves") == nil,
-        !preferences.bool(forKey: animationKey)
+        !animateMoves
       else {
         print("Unexpected menu version, tooltip or animation settings")
         exit(8)
@@ -495,10 +611,21 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
       }
       return
     }
-    if let data = preferences.data(forKey: storageKey),
+    animateMoves = preferences.bool(forKey: "AnimateWindowMoves")
+    if let data = preferences.data(forKey: "PaneGridShortcuts"),
       let rows = try? JSONDecoder().decode([Binding].self, from: data), valid(rows)
     {
       bindings = rows
+    }
+    do {
+      if let settings = try configFile.changes() {
+        bindings = settings.rows
+        animateMoves = settings.animate
+      } else {
+        try configFile.save(Settings(rows: bindings, animate: animateMoves))
+      }
+    } catch {
+      NSLog("Cannot load PaneGrid settings: %@", error.localizedDescription)
     }
     status.button?.image = NSImage(
       systemSymbolName: "square.grid.3x3", accessibilityDescription: "PaneGrid")
@@ -519,6 +646,7 @@ class Manager: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDe
     refresh()
     if CommandLine.arguments.contains("--settings") { configure() }
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+      self.reloadSettings()
       if self.trusted != AXIsProcessTrusted() {
         self.refresh()
       }
